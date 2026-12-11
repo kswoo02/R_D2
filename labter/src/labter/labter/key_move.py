@@ -14,7 +14,7 @@
 #   unset ROS_DISCOVERY_SERVER ROS_SUPER_CLIENT
 #   export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 #   source ~/ws_cobot_pjt/ws_dsr/install/setup.bash
-#   python3 ~/STAR/key_move.py
+#   ros2 run labter key_move
 #
 # [키] 톡 누르면 조금만 이동하고 멈춤. 누르고 있으면 부드럽게 계속 가고, 손을 떼면 멈춤
 #   스페이스 : 급정지 + 잠금 (Enter 를 눌러야 다시 움직임)
@@ -99,7 +99,7 @@ START_GRIP_STEP = 2           # 시작: GRIP_STEPS[2] = 2mm
 GRIP_FORCE, OPEN_FORCE = 20.0, 10.0       # 오므릴 때 / 벌릴 때 힘(N), RG2 최대 40
 GRIP_MAX = 50.0               # 이 폭(mm)보다 크게는 벌리지 않음 (옆 블록을 밀지 않게)
 
-REF_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "key_move_ref.json")
+REF_FILE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "key_move_ref.json")
 JOINTS = [f"joint_{i}" for i in range(1, 7)]
 BASE, FLANGE = "base_link", "link_6"
 SIGN = -1 if FACING_ROBOT else 1

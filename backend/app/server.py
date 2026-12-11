@@ -1,0 +1,197 @@
+"""랩퍼 웹 서버. FastAPI + WebSocket, 로봇 동작은 별도 스레드에서 실행한다.
+
+  시뮬레이션:  python3 backend/app/server.py
+  실제 로봇:   (ROS2 환경 적용 터미널에서) python3 backend/app/server.py --real
+
+비상정지는 소프트웨어 정지다. 물리 비상정지/펜던트에 손을 둔 상태에서만 실제 로봇을 쓴다.
+"""
+import argparse
+import asyncio
+import json
+import os
+import threading
+
+import uvicorn
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.staticfiles import StaticFiles
+
+from sequence import AMOUNTS, MODES, REAGENTS, build_steps
+from robot import Aborted, DsrDriver, RobotError, SimDriver
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+# 화면 파일은 저장소 루트의 frontend/ (환경변수 LABPER_FRONTEND 로 바꿀 수 있다)
+FRONTEND = os.environ.get("LABPER_FRONTEND") or os.path.abspath(os.path.join(HERE, "..", "..", "frontend"))
+
+
+class Labper:
+    """상태 한 덩어리. 화면에는 항상 snapshot() 전체를 보낸다."""
+
+    def __init__(self, driver_factory, real):
+        self.real = real
+        self.driver_factory = driver_factory
+        self.driver = None
+        self.lock = threading.Lock()          # 로봇 호출 직렬화
+        self.state = "connecting"             # connecting/disconnected/ready/running/estop/error
+        self.message = "로봇에 연결하는 중"
+        self.amounts = {k: "보통" for k, _ in REAGENTS}
+        self.mode = "pour"
+        self.current = -1                     # 실행 중인 단계 인덱스
+        self.done = 0                         # 끝난 단계 수
+        self.listeners = set()
+        self.loop = None
+        self._rebuild()
+
+    def _rebuild(self):
+        self.steps = build_steps(self.amounts, self.mode)
+
+    def snapshot(self):
+        return {
+            "state": self.state, "message": self.message, "driver": getattr(self.driver, "name", ""),
+            "real": self.real, "amounts": self.amounts, "mode": self.mode,
+            "steps": self.steps, "current": self.current, "done": self.done,
+            "reagents": [{"key": k, "name": n} for k, n in REAGENTS],
+            "amount_options": list(AMOUNTS),
+            "mode_options": [{"key": k, "name": n} for k, n in MODES.items()],
+        }
+
+    def publish(self):
+        if not self.loop:
+            return
+        data = json.dumps(self.snapshot(), ensure_ascii=False)
+        for ws in list(self.listeners):
+            asyncio.run_coroutine_threadsafe(self._send(ws, data), self.loop)
+
+    async def _send(self, ws, data):
+        try:
+            await ws.send_text(data)
+        except Exception:
+            self.listeners.discard(ws)
+
+    def _set(self, state, message):
+        self.state, self.message = state, message
+        self.publish()
+
+    # ---- 연결 ----
+    def connect_async(self):
+        threading.Thread(target=self._connect, daemon=True).start()
+
+    def _connect(self):
+        self._set("connecting", "로봇에 연결하는 중")
+        try:
+            with self.lock:
+                self.driver = self.driver_factory()
+                self.driver.connect()
+            self._set("ready", "준비 완료")
+        except Exception as e:                   # 연결 실패는 화면에 이유를 보여준다
+            self._set("disconnected", f"연결 실패: {e}")
+
+    def watch_connection(self):
+        """대기 중일 때만 연결 상태를 확인한다 (동작 중 서비스 호출과 겹치지 않게)."""
+        import time
+        while True:
+            time.sleep(3)
+            if self.state != "ready" or not self.lock.acquire(blocking=False):
+                continue
+            try:
+                ok = self.driver.is_connected()
+            finally:
+                self.lock.release()
+            if not ok and self.state == "ready":
+                self._set("disconnected", "로봇이 응답하지 않습니다")
+
+    # ---- 명령 ----
+    def handle(self, cmd):
+        t = cmd.get("type")
+        if t == "set" and self.state in ("ready", "error"):
+            a, m = cmd.get("amounts"), cmd.get("mode")
+            if a:
+                self.amounts.update({k: v for k, v in a.items() if k in self.amounts and v in AMOUNTS})
+            if m in MODES:
+                self.mode = m
+            self._rebuild()
+            self.current, self.done = -1, 0
+            self.publish()
+        elif t == "start" and self.state == "ready":
+            threading.Thread(target=self._run, daemon=True).start()
+        elif t == "estop":
+            self._estop()
+        elif t == "reset":
+            self._reset()
+
+    def _run(self):
+        self.current, self.done = -1, 0
+        self._set("running", "동작 중")
+        try:
+            with self.lock:
+                self.driver.prepare_run()
+                for i, step in enumerate(self.steps):
+                    self.current = i
+                    self.publish()
+                    self.driver.run_step(step)
+                    self.done = i + 1
+            self.current = -1
+            self._set("ready", "혼합 완료")
+        except Aborted:
+            self._set("estop", "비상정지로 멈췄습니다")
+        except RobotError as e:
+            self._set("error", f"동작 실패: {e}")
+        except Exception as e:
+            self._set("error", f"오류: {e}")
+
+    def _estop(self):
+        if self.driver:
+            self.driver.stop()
+        if self.state != "running":                # 대기 중에 눌러도 잠금 상태로 둔다
+            self._set("estop", "비상정지 상태")
+
+    def _reset(self):
+        if self.state == "running":
+            return
+        if self.state == "disconnected":
+            self.connect_async()
+            return
+        self.current, self.done = -1, 0
+        self._set("ready", "준비 완료")
+
+
+def make_app(labper):
+    app = FastAPI()
+
+    @app.on_event("startup")
+    async def _start():
+        labper.loop = asyncio.get_running_loop()
+        labper.connect_async()
+        threading.Thread(target=labper.watch_connection, daemon=True).start()
+
+    @app.websocket("/ws")
+    async def ws(websocket: WebSocket):
+        await websocket.accept()
+        labper.listeners.add(websocket)
+        await websocket.send_text(json.dumps(labper.snapshot(), ensure_ascii=False))
+        try:
+            while True:
+                labper.handle(json.loads(await websocket.receive_text()))
+        except WebSocketDisconnect:
+            pass
+        finally:
+            labper.listeners.discard(websocket)
+
+    app.mount("/", StaticFiles(directory=FRONTEND, html=True), name="static")
+    return app
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--real", action="store_true", help="실제 M0609 를 움직인다 (기본: 시뮬레이션)")
+    ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--port", type=int, default=8000)
+    args = ap.parse_args()
+    if args.real:
+        factory = lambda: DsrDriver(os.path.join(HERE, "poses.yaml"))
+    else:
+        factory = SimDriver
+    uvicorn.run(make_app(Labper(factory, args.real)), host=args.host, port=args.port, log_level="warning")
+
+
+if __name__ == "__main__":
+    main()

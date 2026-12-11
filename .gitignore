@@ -1,0 +1,13 @@
+__pycache__/
+.pytest_cache/
+node_modules/
+# ROS2 빌드 결과물 (절대경로가 박혀 있어 다른 위치에서 못 쓴다)
+ws_dsr/build/
+ws_dsr/install/
+ws_dsr/log/
+ws_cobot1/build/
+ws_cobot1/install/
+ws_cobot1/log/
+labter/build/
+labter/install/
+labter/log/

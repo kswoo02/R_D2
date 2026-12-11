@@ -9,8 +9,8 @@
 #   sodreal        (가상 로봇은 sodvir, 이때 그리퍼는 움직이지 않음)
 #
 # [실행] 터미널 2 (위의 unset, export, source 세 줄을 먼저 입력)
-#   python3 ~/STAR/slot_move.py         동작마다 Enter 를 눌러야 진행 (처음에는 이걸로)
-#   python3 ~/STAR/slot_move.py auto    처음에 Enter 한 번만 누르고 끝까지 진행
+#   ros2 run labter slot_move         동작마다 Enter 를 눌러야 진행 (처음에는 이걸로)
+#   ros2 run labter slot_move auto    처음에 Enter 한 번만 누르고 끝까지 진행
 # [중단] Ctrl+C : 그 자리에서 멈추고 종료 (잡은 물건은 놓지 않음)
 #
 # [자리]  위에서 본 그림. 그리퍼는 +X 쪽을 보고, 자리는 -Y 쪽으로 15cm 간격

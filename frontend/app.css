@@ -1,0 +1,139 @@
+/* 약 제조 실험실용 조작 화면. 계측 장비 패널처럼: 각진 모서리, 라벨 띠, 상태 전체를 색으로 표시.
+   색은 전부 변수라 :root 만 고치면 테마가 바뀐다. */
+:root {
+  --bg: #edf0f1;
+  --panel: #ffffff;
+  --line: #9eaeb6;
+  --hair: #d5dde1;
+  --ink: #12202a;
+  --muted: #4a5b65;
+  --brand: #0a5f63;       /* 대기/준비 */
+  --cu: #1f5fb5;          /* 황산구리 */
+  --mo: #dd4f1f;          /* 메틸오렌지 */
+  --ok: #0a5f63;
+  --run: #1f5fb5;
+  --warn: #8a5a00;
+  --danger: #c4281c;
+  --idle: #55646c;
+  --stage: #e4eaed;
+  --r: 4px;
+  --pad: clamp(12px, 1.6vw, 28px);
+  --ui: "NanumSquare", "나눔스퀘어", "Noto Sans CJK KR", "Noto Sans KR", system-ui, sans-serif;
+  --num: "NanumGothicCoding", "나눔고딕코딩", "Noto Sans Mono CJK KR", ui-monospace, monospace;
+  font-family: var(--ui);
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font-size: 15px; line-height: 1.5; letter-spacing: -0.01em; }
+h1, h2, p { margin: 0; }
+
+/* 상단 바 */
+.bar { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 10px var(--pad); }
+.brand { display: flex; align-items: center; gap: 12px; }
+.mark { width: 36px; height: 36px; flex: none; }
+h1 { font-size: 22px; font-weight: 800; line-height: 1.1; }
+.brand p { color: var(--muted); font-size: 13px; }
+.driver { font-size: 13px; font-weight: 700; color: var(--ink); border: 1px solid var(--line); border-radius: var(--r); padding: 3px 10px; background: var(--panel); }
+.driver.real { color: #fff; background: var(--danger); border-color: var(--danger); }
+
+/* 상태 띠: 상태 전체를 색으로. 멀리서도 읽힌다 */
+.hero { --c: var(--idle); display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(220px, 340px); align-items: center; gap: var(--pad);
+        margin: 0 var(--pad) 12px; padding: 14px 22px; border-radius: var(--r); background: var(--c); color: #fff; transition: background .25s; }
+.hero[data-s="ready"] { --c: var(--ok); }
+.hero[data-s="running"] { --c: var(--run); }
+.hero[data-s="estop"] { --c: var(--danger); }
+.hero[data-s="error"] { --c: var(--warn); }
+.chip { font-size: 18px; font-weight: 800; padding: 6px 14px; border: 2px solid rgba(255,255,255,.85); border-radius: var(--r); white-space: nowrap; }
+.hero-now { font-size: clamp(24px, 2.6vw, 38px); font-weight: 800; line-height: 1.15; letter-spacing: -0.02em; }
+.hero-sub { font-size: 15px; margin-top: 3px; opacity: .92; }
+.hero-count { text-align: right; font-size: 18px; font-family: var(--num); opacity: .9; }
+.hero-count b { font-size: 38px; font-weight: 700; opacity: 1; }
+.bar-track { height: 12px; border-radius: 2px; background: rgba(255,255,255,.3); margin-top: 4px; overflow: hidden; }
+.bar-fill { height: 100%; width: 0; background: #fff; transition: width .4s ease; }
+
+/* 본문: 왼쪽 3D 화면이 남는 폭을 모두 차지 */
+main { margin: 0 var(--pad) var(--pad); display: grid; gap: 12px; align-items: start;
+       grid-template-columns: minmax(0, 1fr) clamp(380px, 28vw, 520px); }
+.panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--r); padding: 0 20px 18px; overflow: hidden; }
+.bench { padding: 0 0 12px; }
+.side { display: grid; gap: 12px; }
+.sequence { max-height: 52vh; overflow: auto; }
+/* 장비 라벨 띠 */
+h2 { background: var(--ink); color: #fff; font-size: 13px; font-weight: 700; padding: 6px 20px; margin: 18px -20px 14px; }
+h2:first-child { margin-top: 0; }
+
+/* 붓는 양 / 섞는 방식 */
+.amounts { display: grid; gap: 10px; }
+.amount-row { display: grid; grid-template-columns: 112px 1fr; align-items: center; gap: 10px; }
+.amount-name { display: flex; align-items: center; gap: 8px; font-weight: 800; font-size: 16px; }
+.dot { width: 14px; height: 14px; border-radius: 2px; flex: none; }
+.seg { display: grid; grid-template-columns: repeat(3, 1fr); border: 1.5px solid var(--ink); border-radius: var(--r); overflow: hidden; }
+.seg button { border: 0; border-radius: 0; padding: 12px 0; font-size: 16px; background: var(--panel); min-height: 48px; }
+.seg button + button { border-left: 1.5px solid var(--ink); }
+.seg button[aria-pressed="true"] { background: var(--ink); color: #fff; font-weight: 800; }
+.modes { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.modes button { font-size: 16px; padding: 14px 10px; border: 1.5px solid var(--ink); }
+.modes button[aria-pressed="true"] { background: var(--ink); color: #fff; font-weight: 800; }
+
+button { font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: var(--r);
+         padding: 11px 16px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; }
+button svg { width: 20px; height: 20px; flex: none; }
+button:hover:not(:disabled) { background: #f1f5f6; }
+.seg button[aria-pressed="true"]:hover:not(:disabled), .modes button[aria-pressed="true"]:hover:not(:disabled) { background: var(--ink); }
+button:focus-visible { outline: 3px solid var(--run); outline-offset: 2px; }
+button:disabled { opacity: .4; cursor: not-allowed; }
+.actions { display: grid; grid-template-columns: 2fr 1fr; gap: 10px; margin-top: 20px; padding-top: 18px; border-top: 1px solid var(--hair); }
+/* 눌리는 스위치 느낌: 아래쪽이 두꺼운 테두리 */
+.primary, .danger { color: #fff; font-weight: 800; min-height: 64px; border-width: 0 0 5px; }
+.primary { background: var(--brand); border-color: #063f42; font-size: 20px; }
+.primary:hover:not(:disabled) { background: #0c7075; }
+.danger { background: var(--danger); border-color: #8c1b12; font-size: 17px; }
+.danger:hover:not(:disabled) { background: #d6382c; }
+.primary:active:not(:disabled), .danger:active:not(:disabled) { border-bottom-width: 1px; transform: translateY(4px); }
+.plain { grid-column: 1 / -1; background: transparent; color: var(--muted); border-color: var(--hair); }
+.notice { margin-top: 12px; font-size: 13px; color: #fff; background: var(--danger); border-radius: var(--r); padding: 8px 12px; }
+
+/* 시퀀스 목록 (보조) */
+.group { font-size: 13px; font-weight: 800; color: var(--ink); margin: 14px 0 2px; }
+.group:first-of-type { margin-top: 0; }
+.step { display: flex; align-items: center; gap: 12px; padding: 7px 8px; border-top: 1px solid var(--hair); }
+.n { width: 24px; height: 24px; border-radius: 2px; background: #e3e9ec; color: var(--muted); font-size: 12px; font-family: var(--num);
+     display: grid; place-items: center; flex: none; }
+.step.done { color: var(--muted); }
+.step.done .n { background: var(--ok); color: #fff; }
+.step.now { background: var(--run); color: #fff; font-weight: 800; }
+.step.now .n { background: #fff; color: var(--run); }
+.step.now.stopped { background: var(--danger); }
+.step.now.stopped .n { color: var(--danger); }
+
+/* 3D 화면 아래 진행 띠 */
+.stepper { display: flex; gap: 14px; padding: 12px 12px 0; }
+.sg { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.sg-title { font-size: 13px; font-weight: 800; }
+.sg-nodes { display: flex; gap: 4px; }
+.node { height: 14px; flex: 1; min-width: 14px; border-radius: 2px; background: #dbe3e7; }
+.node.done { background: var(--ok); }
+.node.now { background: var(--run); outline: 2px solid var(--run); outline-offset: 2px; }
+.node.now.stopped { background: var(--danger); outline-color: var(--danger); }
+
+/* 작업 공간 3D */
+.stage { position: relative; height: clamp(420px, calc(100vh - 290px), 820px); overflow: hidden; background: var(--stage); border-bottom: 1px solid var(--hair); }
+.stage-canvas, .stage-labels { position: absolute; inset: 0; }
+.stage-canvas canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+.stage-labels { pointer-events: none; overflow: hidden; }
+.tag { position: absolute; left: 0; top: 0; white-space: nowrap; font-size: 13px; font-weight: 700; color: var(--ink);
+       background: #fff; border: 1px solid var(--ink); border-radius: 2px; padding: 0 7px; will-change: transform; }
+.tag:empty { display: none; }
+.tag-cu, .tag-mo { translate: -50% -100%; }
+.tag-beaker { translate: -50% 0; }
+.tag-act { translate: 0 -50%; background: var(--ink); color: #fff; font-size: 14px; }
+.stage-hint { position: absolute; right: 12px; bottom: 8px; margin: 0; font-size: 12px; color: var(--muted); }
+
+@media (max-width: 1000px) {
+  main { grid-template-columns: 1fr; }
+  .hero { grid-template-columns: 1fr; }
+  .hero-count { text-align: left; }
+  .stage { height: 380px; }
+  .sequence { max-height: none; }
+}
+@media (max-width: 560px) { .amount-row { grid-template-columns: 1fr; gap: 6px; } .modes { grid-template-columns: 1fr; } }
+@media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } .bar-fill, .hero { transition: none; } }
