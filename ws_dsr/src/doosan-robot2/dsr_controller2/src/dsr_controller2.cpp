@@ -2385,6 +2385,8 @@ auto torque_rt_cb = [this](const std::shared_ptr<dsr_msgs2::msg::TorqueRtStream>
   disconnect_pub_ = get_node()->create_publisher<dsr_msgs2::msg::RobotDisconnection>("robot_disconnection", 100);
 
   cb_group_ = get_node()->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  cb_group_query_ = get_node()->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  rclcpp::QoS qos_query(10);
   // Subscription declarations
   m_sub_alter_motion_stream           = get_node()->create_subscription<dsr_msgs2::msg::AlterMotionStream>(svc_prefix_ + "alter_motion_stream", 20, alter_cb);
   m_sub_servoj_stream                 = get_node()->create_subscription<dsr_msgs2::msg::ServojStream>(svc_prefix_ + "servoj_stream", 20, servoj_cb);
@@ -2400,10 +2402,10 @@ auto torque_rt_cb = [this](const std::shared_ptr<dsr_msgs2::msg::TorqueRtStream>
   
   
   m_nh_srv_set_robot_mode             = get_node()->create_service<dsr_msgs2::srv::SetRobotMode>(svc_prefix_ + "system/set_robot_mode", set_robot_mode_cb);
-  m_nh_srv_get_robot_mode             = get_node()->create_service<dsr_msgs2::srv::GetRobotMode>(svc_prefix_ + "system/get_robot_mode", get_robot_mode_cb);     
+  m_nh_srv_get_robot_mode             = get_node()->create_service<dsr_msgs2::srv::GetRobotMode>(svc_prefix_ + "system/get_robot_mode", get_robot_mode_cb, qos_query, cb_group_query_);     
   m_nh_srv_set_robot_system           = get_node()->create_service<dsr_msgs2::srv::SetRobotSystem>(svc_prefix_ + "system/set_robot_system", set_robot_system_cb);         
   m_nh_srv_get_robot_system           = get_node()->create_service<dsr_msgs2::srv::GetRobotSystem>(svc_prefix_ + "system/get_robot_system", get_robot_system_cb);         
-  m_nh_srv_get_robot_state            = get_node()->create_service<dsr_msgs2::srv::GetRobotState>(svc_prefix_ + "system/get_robot_state", get_robot_state_cb);        
+  m_nh_srv_get_robot_state            = get_node()->create_service<dsr_msgs2::srv::GetRobotState>(svc_prefix_ + "system/get_robot_state", get_robot_state_cb, qos_query, cb_group_query_);        
   m_nh_srv_set_robot_speed_mode       = get_node()->create_service<dsr_msgs2::srv::SetRobotSpeedMode>(svc_prefix_ + "system/set_robot_speed_mode", set_robot_speed_mode_cb);    
   m_nh_srv_get_robot_speed_mode       = get_node()->create_service<dsr_msgs2::srv::GetRobotSpeedMode>(svc_prefix_ + "system/get_robot_speed_mode", get_robot_speed_mode_cb);       
   m_nh_srv_get_current_pose           = get_node()->create_service<dsr_msgs2::srv::GetCurrentPose>(svc_prefix_ + "system/get_current_pose", get_current_pose_cb);   

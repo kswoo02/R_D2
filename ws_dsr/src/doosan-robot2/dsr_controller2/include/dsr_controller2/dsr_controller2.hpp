@@ -590,6 +590,9 @@ protected:
 
   // We may need to distinguish the callback group based on the traits of the services.
   rclcpp::CallbackGroup::SharedPtr cb_group_;
+  // DRFL 캐시만 읽는 가벼운 조회(get_robot_state, get_robot_mode)는 별도 그룹에 둔다.
+  // 기본 그룹의 콜백이 DRFL 안에서 오래 걸려도 이 조회들은 응답한다.
+  rclcpp::CallbackGroup::SharedPtr cb_group_query_;
 
   rclcpp::Subscription<dsr_msgs2::msg::AlterMotionStream>::SharedPtr   m_sub_alter_motion_stream;
   rclcpp::Subscription<dsr_msgs2::msg::ServojStream>::SharedPtr        m_sub_servoj_stream;
