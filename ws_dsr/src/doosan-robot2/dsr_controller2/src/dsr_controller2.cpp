@@ -2385,6 +2385,7 @@ auto torque_rt_cb = [this](const std::shared_ptr<dsr_msgs2::msg::TorqueRtStream>
   disconnect_pub_ = get_node()->create_publisher<dsr_msgs2::msg::RobotDisconnection>("robot_disconnection", 100);
 
   cb_group_ = get_node()->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+  cb_group_motion_ = get_node()->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
   cb_group_query_ = get_node()->create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
   rclcpp::QoS qos_query(10);
   // Subscription declarations
@@ -2418,30 +2419,30 @@ auto torque_rt_cb = [this](const std::shared_ptr<dsr_msgs2::msg::TorqueRtStream>
 	
 
   //  motion Operations
-  m_nh_srv_move_joint                 = get_node()->create_service<dsr_msgs2::srv::MoveJoint>(svc_prefix_ + "motion/move_joint", movej_cb);                                
-  m_nh_srv_move_line                  = get_node()->create_service<dsr_msgs2::srv::MoveLine>(svc_prefix_ + "motion/move_line", movel_cb);                        
-  m_nh_srv_move_jointx                = get_node()->create_service<dsr_msgs2::srv::MoveJointx>(svc_prefix_ + "motion/move_jointx", movejx_cb);               
-  m_nh_srv_move_circle                = get_node()->create_service<dsr_msgs2::srv::MoveCircle>(svc_prefix_ + "motion/move_circle", movec_cb);       
-  m_nh_srv_move_spline_joint          = get_node()->create_service<dsr_msgs2::srv::MoveSplineJoint>(svc_prefix_ + "motion/move_spline_joint", movesj_cb);      
-  m_nh_srv_move_spline_task           = get_node()->create_service<dsr_msgs2::srv::MoveSplineTask>(svc_prefix_ + "motion/move_spline_task", movesx_cb);          
-  m_nh_srv_move_blending              = get_node()->create_service<dsr_msgs2::srv::MoveBlending>(svc_prefix_ + "motion/move_blending", moveb_cb);          
-  m_nh_srv_move_spiral                = get_node()->create_service<dsr_msgs2::srv::MoveSpiral>(svc_prefix_ + "motion/move_spiral", movespiral_cb);              
-  m_nh_srv_move_periodic              = get_node()->create_service<dsr_msgs2::srv::MovePeriodic>(svc_prefix_ + "motion/move_periodic", moveperiodic_cb);              
-  m_nh_srv_move_wait                  = get_node()->create_service<dsr_msgs2::srv::MoveWait>(svc_prefix_ + "motion/move_wait", movewait_cb);                  
-  m_nh_srv_jog                        = get_node()->create_service<dsr_msgs2::srv::Jog>(svc_prefix_ + "motion/jog", jog_cb);              
-  m_nh_srv_jog_multi                  = get_node()->create_service<dsr_msgs2::srv::JogMulti>(svc_prefix_ + "motion/jog_multi", jog_multi_cb);                      
-  m_nh_srv_move_pause                 = get_node()->create_service<dsr_msgs2::srv::MovePause>(svc_prefix_ + "motion/move_pause", move_pause_cb);                      
+  m_nh_srv_move_joint                 = get_node()->create_service<dsr_msgs2::srv::MoveJoint>(svc_prefix_ + "motion/move_joint", movej_cb, rclcpp::ServicesQoS(), cb_group_motion_);                                
+  m_nh_srv_move_line                  = get_node()->create_service<dsr_msgs2::srv::MoveLine>(svc_prefix_ + "motion/move_line", movel_cb, rclcpp::ServicesQoS(), cb_group_motion_);                        
+  m_nh_srv_move_jointx                = get_node()->create_service<dsr_msgs2::srv::MoveJointx>(svc_prefix_ + "motion/move_jointx", movejx_cb, rclcpp::ServicesQoS(), cb_group_motion_);               
+  m_nh_srv_move_circle                = get_node()->create_service<dsr_msgs2::srv::MoveCircle>(svc_prefix_ + "motion/move_circle", movec_cb, rclcpp::ServicesQoS(), cb_group_motion_);       
+  m_nh_srv_move_spline_joint          = get_node()->create_service<dsr_msgs2::srv::MoveSplineJoint>(svc_prefix_ + "motion/move_spline_joint", movesj_cb, rclcpp::ServicesQoS(), cb_group_motion_);      
+  m_nh_srv_move_spline_task           = get_node()->create_service<dsr_msgs2::srv::MoveSplineTask>(svc_prefix_ + "motion/move_spline_task", movesx_cb, rclcpp::ServicesQoS(), cb_group_motion_);          
+  m_nh_srv_move_blending              = get_node()->create_service<dsr_msgs2::srv::MoveBlending>(svc_prefix_ + "motion/move_blending", moveb_cb, rclcpp::ServicesQoS(), cb_group_motion_);          
+  m_nh_srv_move_spiral                = get_node()->create_service<dsr_msgs2::srv::MoveSpiral>(svc_prefix_ + "motion/move_spiral", movespiral_cb, rclcpp::ServicesQoS(), cb_group_motion_);              
+  m_nh_srv_move_periodic              = get_node()->create_service<dsr_msgs2::srv::MovePeriodic>(svc_prefix_ + "motion/move_periodic", moveperiodic_cb, rclcpp::ServicesQoS(), cb_group_motion_);              
+  m_nh_srv_move_wait                  = get_node()->create_service<dsr_msgs2::srv::MoveWait>(svc_prefix_ + "motion/move_wait", movewait_cb, rclcpp::ServicesQoS(), cb_group_motion_);                  
+  m_nh_srv_jog                        = get_node()->create_service<dsr_msgs2::srv::Jog>(svc_prefix_ + "motion/jog", jog_cb, rclcpp::ServicesQoS(), cb_group_motion_);              
+  m_nh_srv_jog_multi                  = get_node()->create_service<dsr_msgs2::srv::JogMulti>(svc_prefix_ + "motion/jog_multi", jog_multi_cb, rclcpp::ServicesQoS(), cb_group_motion_);                      
+  m_nh_srv_move_pause                 = get_node()->create_service<dsr_msgs2::srv::MovePause>(svc_prefix_ + "motion/move_pause", move_pause_cb, rclcpp::ServicesQoS(), cb_group_);                      
   // m_nh_srv_move_stop                  = get_node()->create_service<dsr_msgs2::srv::MoveStop>(svc_prefix_ + "motion/move_stop", move_stop_cb, rmw_qos_profile_services_default, cb_group_);
   
   rclcpp::QoS qos_profile(10); //`rmw_qos_profile_services_default` has been deprecated using qos(depth) instead
   m_nh_srv_move_stop = get_node()->create_service<dsr_msgs2::srv::MoveStop>(svc_prefix_ + "motion/move_stop", move_stop_cb, qos_profile, cb_group_);  m_nh_srv_move_resume                = get_node()->create_service<dsr_msgs2::srv::MoveResume>(svc_prefix_ + "motion/move_resume", move_resume_cb);                  
   
-  m_nh_srv_move_resume                = get_node()->create_service<dsr_msgs2::srv::MoveResume>(svc_prefix_ + "motion/move_resume", move_resume_cb);                  
+  m_nh_srv_move_resume                = get_node()->create_service<dsr_msgs2::srv::MoveResume>(svc_prefix_ + "motion/move_resume", move_resume_cb, rclcpp::ServicesQoS(), cb_group_);                  
   m_nh_srv_trans                      = get_node()->create_service<dsr_msgs2::srv::Trans>(svc_prefix_ + "motion/trans", trans_cb);                  
   m_nh_srv_fkin                       = get_node()->create_service<dsr_msgs2::srv::Fkin>(svc_prefix_ + "motion/fkin", fkin_cb);              
   m_nh_srv_ikin                       = get_node()->create_service<dsr_msgs2::srv::Ikin>(svc_prefix_ + "motion/ikin", ikin_cb);              
   m_nh_srv_set_ref_coord              = get_node()->create_service<dsr_msgs2::srv::SetRefCoord>(svc_prefix_ + "motion/set_ref_coord", set_ref_coord_cb);                  
-  m_nh_srv_move_home                  = get_node()->create_service<dsr_msgs2::srv::MoveHome>(svc_prefix_ + "motion/move_home", move_home_cb);                  
+  m_nh_srv_move_home                  = get_node()->create_service<dsr_msgs2::srv::MoveHome>(svc_prefix_ + "motion/move_home", move_home_cb, rclcpp::ServicesQoS(), cb_group_motion_);                  
   m_nh_srv_check_motion               = get_node()->create_service<dsr_msgs2::srv::CheckMotion>(svc_prefix_ + "motion/check_motion", check_motion_cb);                  
   m_nh_srv_change_operation_speed     = get_node()->create_service<dsr_msgs2::srv::ChangeOperationSpeed>(svc_prefix_ + "motion/change_operation_speed", change_operation_speed_cb);                  
   m_nh_srv_enable_alter_motion        = get_node()->create_service<dsr_msgs2::srv::EnableAlterMotion>(svc_prefix_ + "motion/enable_alter_motion", enable_alter_motion_cb);                      

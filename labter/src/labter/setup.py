@@ -20,6 +20,7 @@ setup(
         "console_scripts": [
             "key_move = labter.key_move:main",
             "slot_move = labter.slot_move:main",
+            "lid_open = labter.lid_open:main",
         ],
     },
 )

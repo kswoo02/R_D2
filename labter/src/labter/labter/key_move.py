@@ -26,12 +26,14 @@
 #   [ / ]    : 속도 낮추기 / 높이기 (0 ~ 100, 10씩. 0이면 움직이지 않음)
 #   , / .    : 톡 눌렀을 때 이동량 줄이기 / 늘리기 (0.1, 0.2, 0.5, 1, 2, 5, 10, 20 mm)
 #              0.5 이하는 정밀 단계: 빠르게 눌러도 누른 횟수만큼 가고, 누르고 있으면 한 칸씩 반복
-#   G / H    : 그리퍼 오므리기 / 벌리기. 누르는 동안만 조금씩 움직이고, 떼면 그 폭에서 멈춤
-#              물체를 잡으면 '잡음' 이 나오고 스스로 멈춤. GRIP_MAX 넘게는 벌어지지 않음
-#   7 / 8    : 그리퍼가 한 번에 움직이는 양 줄이기 / 늘리기 (0.5, 1, 2, 5, 10 mm)
+#   G / H    : 집기 / 놓기. 한 번 누르면 끝까지 움직임 (손을 떼도 계속, 멈추려면 스페이스)
+#              G 는 물체를 잡거나 완전히 닫힐 때까지, H 는 최대로 벌림 (잡고 있던 물체가 떨어짐. 옆 물체를 밀지 않게 주의)
 #   Z / X    : 빈손일 때 영점 / 잡아서 든 뒤 무게 측정
 #   M        : 자유모드 준비 (이동 키 잠금 + 수동 모드). 로봇의 자유모드 버튼을 누른 채 손으로 밀고,
 #              버튼을 놓고 멈춘 뒤 Tab 으로 좌표 확인. 손을 떼고 Enter 를 누르면 자동 모드로 복귀
+#   C        : 안전 정지 복구 (펜던트 없이). 상태와 할 일을 보여 주고, Enter 를 눌러야 시작
+#              관절이 한계를 넘었으면 그 관절만 천천히 한계 안쪽으로 돌린 뒤 서보를 켬. 스페이스: 멈춤
+#              sodreal 이 켜져 있어야 함: 안전 정지가 걸려도 sodreal 을 끄지 말 것
 #   Q        : 종료
 #
 # [무게 재는 법] 관절 힘으로 추정하는 값이라 저울보다 부정확함 (가벼운 블록은 참고용)
@@ -58,7 +60,9 @@
 # ============================================================
 import json
 import os
+import re
 import select
+import signal
 import socket
 import struct
 import sys
@@ -73,14 +77,21 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import JointState
 from std_msgs.msg import Float64MultiArray, String
-from dsr_msgs2.srv import (CheckMotion, GetCurrentPosx, GetRobotState, GetRobotSystem, GetToolForce, MoveJoint, MoveLine,
-                           MoveStop, SetCtrlBoxDigitalOutput, SetCurrentTcp, SetCurrentTool, SetRobotMode)
+from dsr_msgs2.srv import (CheckMotion, GetCurrentPosx, GetLastAlarm, GetRobotState, GetRobotSystem, GetToolForce, Jog,
+                           MoveJoint, MoveLine, MoveStop, SetCtrlBoxDigitalOutput, SetCurrentTcp, SetCurrentTool,
+                           SetRobotControl, SetRobotMode)
+
+from labter.run_log import Log
 
 # ===== 설정 =====
 ROBOT_ID = "dsr01"
 TOOL, TCP = "Tool Weight", "GripperDA_v1"
-MIN_Z = 60.0             # TCP 최저 높이(mm)
+MIN_Z = 0.0              # TCP 최저 높이(mm). 0 = 로봇 받침 면. 바닥이나 물체에 닿는 것은 막지 못함
 MIN_R = 250.0            # 로봇 중심축에서 TCP 까지 최소 수평 거리(mm)
+# 이동 키로 갈 수 있는 J3(팔꿈치) 범위(deg). 다 펴지면 0 이고, 거의 펴지면 제어기가 경로를 옆으로 틂. 실제 로봇은 약 135 에서 거부
+ELBOW_MIN, ELBOW_MAX = 17.0, 133.0
+LINK_1, LINK_2, LINK_3 = 411.0, 368.0, 121.0   # M0609: 위팔, 아래팔, 손목~플랜지 길이(mm)
+SHOULDER_Z, SHOULDER_Y = 134.5, 6.2            # M0609: 어깨 높이, 옆으로 어긋난 거리(mm)
 FACING_ROBOT = True      # True: 로봇을 마주 보고 섬 / False: 로봇 뒤에서 같은 방향을 봄
 STEPS = [(0.1, 0.05), (0.2, 0.1), (0.5, 0.2),
          (1.0, 0.5), (2.0, 1.0), (5.0, 2.0), (10.0, 5.0), (20.0, 10.0)]  # 톡 눌렀을 때 이동량 (mm, deg)
@@ -94,10 +105,17 @@ ACC_L, ACC_R = 200.0, 60.0    # 가속: 직선(mm/s2), 회전과 관절(deg/s2)
 HOLD_MM, HOLD_DEG = 100.0, 30.0  # 누르고 있을 때 한 번에 보내는 최대 거리. 프로그램이 죽어도 여기까지만 감
 # 그리퍼 (OnRobot RG2, Compute Box 에 랜으로 직접 연결)
 RG_IP, RG_PORT, RG_UNIT = "192.168.1.1", 502, 65
-GRIP_STEPS = [0.5, 1.0, 2.0, 5.0, 10.0]   # 한 번에 움직이는 양(mm)
-START_GRIP_STEP = 2           # 시작: GRIP_STEPS[2] = 2mm
 GRIP_FORCE, OPEN_FORCE = 20.0, 10.0       # 오므릴 때 / 벌릴 때 힘(N), RG2 최대 40
-GRIP_MAX = 50.0               # 이 폭(mm)보다 크게는 벌리지 않음 (옆 블록을 밀지 않게)
+GRIP_MAX = 110.0              # H 로 벌리는 폭(mm). 110 = RG2 최대 (손가락 끝 보정 때문에 실제 표시는 더 작을 수 있음)
+
+# 안전 정지 복구
+REC_SPEED = 2.0               # 한계를 넘은 관절을 되돌리는 조그 속도(%)
+REC_INSIDE = 3.0              # 한계에서 이만큼(deg) 안쪽까지 되돌림
+REC_MAX_OVER = 15.0           # 한계를 이보다 많이(deg) 넘었으면 자동으로 되돌리지 않음
+STATES = {0: "초기화 중", 1: "대기", 2: "움직이는 중", 3: "서보 꺼짐", 4: "자유모드(티칭)", 5: "안전 정지",
+          6: "비상정지", 7: "홈 이동 중", 8: "복구 모드", 9: "안전 정지(한계 위반)", 10: "서보 꺼짐(한계 위반)", 15: "준비 안 됨"}
+# 상태 -> (set_robot_control 값, 설명). 8(복구 모드)은 관절을 되돌린 뒤 7 을 보냄
+REC_STEP = {3: (3, "서보 켜기"), 5: (2, "안전 정지 해제"), 9: (4, "복구 모드로 전환"), 10: (5, "복구 모드로 전환")}
 
 REF_FILE = os.path.join(os.path.dirname(os.path.realpath(__file__)), "key_move_ref.json")
 JOINTS = [f"joint_{i}" for i in range(1, 7)]
@@ -111,9 +129,9 @@ HELP = """
   W/S: 앞/뒤   A/D: 왼쪽/오른쪽   R/F: 위/아래
   U/J: RX +/-   I/K: RY +/-   O/L: RZ +/-
   1~6: 관절 선택   +/-: 관절 회전   [ / ]: 속도 -/+ (0~100)   , / .: 이동량 -/+
-  G/H: 그리퍼 오므리기/벌리기 (누르는 동안만)   7/8: 그리퍼 이동량 -/+
+  G: 집기   H: 놓기 (한 번만 누르면 됨. 잡고 있던 물체가 떨어짐)
   Z: 빈손 영점   X: 무게 측정
-  M: 자유모드 준비 (손으로 밀기)   Enter: 자유모드 끝
+  M: 자유모드 준비 (손으로 밀기)   Enter: 자유모드 끝   C: 안전 정지 복구
   톡 누르면 조금만, 누르고 있으면 계속 이동 (손을 떼면 멈춤)"""
 
 
@@ -243,7 +261,11 @@ class KeyMove:
         self.movej = node.create_client(MoveJoint, p + "motion/move_joint")
         self.force = node.create_client(GetToolForce, p + "aux_control/get_tool_force")
         self.system = node.create_client(GetRobotSystem, p + "system/get_robot_system")
-        self.rg, self.rg_step, self.rg_ready = Gripper(), START_GRIP_STEP, False
+        self.rg, self.rg_ready = Gripper(), False
+        self.control = node.create_client(SetRobotControl, p + "system/set_robot_control")
+        self.alarm = node.create_client(GetLastAlarm, p + "system/get_last_alarm")
+        self.jog = node.create_client(Jog, p + "motion/jog")
+        self.jogging = None      # 복구 조그 중인 관절 번호 (0 ~ 5)
         self.rg_moving = False
         self.free, self.free_state, self.free_time = False, None, 0.0   # 자유모드(수동 모드) 상태
         self.out = node.create_client(SetCtrlBoxDigitalOutput, p + "io/set_ctrl_box_digital_output")
@@ -347,6 +369,8 @@ class KeyMove:
             now = time.monotonic()
             if now - sent > 0.1:
                 futs.append(self.stop_cli.call_async(MoveStop.Request(stop_mode=1)))  # DR_QSTOP
+                if self.jogging is not None:
+                    self.jog.call_async(Jog.Request(jog_axis=self.jogging, move_reference=0, speed=0.0))
                 sent = now
             rclpy.spin_once(self.node, timeout_sec=0.01)
             ok = any(f.done() and f.result() and f.result().success for f in futs)
@@ -402,8 +426,41 @@ class KeyMove:
                 return False
         return True
 
-    def run(self, client, req, name):
+    @staticmethod
+    def elbow(flange):
+        """플랜지 자세일 때 J3 크기(deg). 너무 멀어 못 가면 0, 너무 가까워 못 가면 180"""
+        w = flange[:3, 3] - LINK_3 * flange[:3, 2]
+        d2 = w[0] ** 2 + w[1] ** 2 - SHOULDER_Y ** 2 + (w[2] - SHOULDER_Z) ** 2
+        c = (d2 - LINK_1 ** 2 - LINK_2 ** 2) / (2 * LINK_1 * LINK_2)
+        return float(np.degrees(np.arccos(np.clip(c, -1.0, 1.0))))
+
+    def arm_ok(self, t, tcp, quiet=False):
+        # 팔이 닿는 자세인지. 이미 범위 밖이면 돌아오는 방향만 허용.
+        # (못 가는 목표를 보내면 로봇이 명령 전체를 거부해서 조금도 움직이지 않음)
+        e0, e1 = abs(float(np.degrees(self.q[2]))), self.elbow(t @ np.linalg.inv(tcp))
+        if e1 < ELBOW_MIN and e1 < e0 - 1e-6:
+            why = "팔이 다 펴짐: 이 방향으로는 더 못 감. 로봇 쪽(W)으로 당긴 뒤 다시" if FACING_ROBOT else \
+                "팔이 다 펴짐: 이 방향으로는 더 못 감. 로봇 쪽(S)으로 당긴 뒤 다시"
+        elif e1 > ELBOW_MAX and e1 > e0 + 1e-6:
+            why = "팔이 다 접힘: 이 방향으로는 더 못 감. 로봇에서 먼 쪽으로 뺀 뒤 다시"
+        else:
+            return True
+        if not quiet:
+            print(f"거부: {why} (J3 {e0:.0f}도)", flush=True)
+        return False
+
+    def singular_help(self):
+        # 특이점에서 빠져나오는 방법까지 알려줌
+        q = np.degrees(self.q)
+        for i in (2, 4):
+            if abs(q[i]) < 10:
+                return (f"J{i + 1} 이 {q[i]:.0f}도라 이동 키가 안 먹음(특이점). "
+                        f"{i + 1} 을 누르고 {'+' if q[i] >= 0 else '-'} 를 길게 눌러 10도 넘게 굽히세요")
+        return "특이점"
+
+    def run(self, client, req, name, target=None):
         self.moving = True
+        before = self.current() if target is not None else None
         if not self.call(client, req).success:
             raise RuntimeError("로봇이 이동 명령을 거부함")
         if not (self.wait_rest(30.0, 0.1, 0.05) if self.fine() else self.wait_rest(30.0)):
@@ -412,6 +469,10 @@ class KeyMove:
         self.moving = False
         p = self.current()
         print(f"{name} -> {label('XYZ', p[:3], 'mm')}", flush=True)
+        if target is not None and np.linalg.norm(np.subtract(p[:3], target[:3])) > 1.0:
+            if np.linalg.norm(np.subtract(p[:3], before[:3])) < 0.2:
+                raise RuntimeError("움직이지 않음: 로봇이 명령을 거부함 (sodreal 창의 알람 확인)")
+            print("주의: 목표와 1 mm 넘게 다름. 팔이 거의 펴진 곳이면 제어기가 경로를 조금 틂", flush=True)
 
     # ---------- 누르고 있을 때: 부드럽게 계속 이동 ----------
     def glide(self, key):
@@ -438,12 +499,14 @@ class KeyMove:
                 return m
 
             if not is_joint and self.singular():
-                print("특이점 근처: 숫자키와 +/- 로 관절을 먼저 움직이세요", flush=True)
+                print(self.singular_help(), flush=True)
                 return
             # 제한(높이, 중심 거리)을 넘지 않는 곳까지만 목표로 잡음
             reach = 0.0
             for f in np.linspace(0.02, 1.0, 50):
                 if not self.allowed(now, [pose(f)[:3, 3]], quiet=reach > 0):
+                    break
+                if not is_joint and not self.arm_ok(pose(f), tcp, quiet=reach > 0):
                     break
                 reach = float(f)
             if reach == 0.0:
@@ -483,6 +546,9 @@ class KeyMove:
                 self.halt()
                 break
             self.moving = False
+            if key in MOVES and np.linalg.norm(np.subtract(self.current()[:3], now[:3])) < 0.2:
+                print("움직이지 않음: 로봇이 명령을 거부함 (sodreal 창의 알람 확인)", flush=True)
+                return
         p = self.current()
         print(f"멈춤 -> {label('XYZ', p[:3], 'mm')}", flush=True)
 
@@ -538,48 +604,44 @@ class KeyMove:
         return True
 
     def gripper(self, key):
-        # 한 칸씩 목표 폭을 보내고 도착을 기다림. 누르고 있으면 반복, 떼면 그 칸에서 끝
+        # G: 잡거나 완전히 닫힐 때까지 / H: GRIP_MAX 까지 한 번에 움직임. 도중에 스페이스를 누르면 멈춤
         if not self.gripper_ready():
             return
-        close, sent, note = key == "g", False, ""
+        close, sent = key == "g", False
         try:
+            st = self.rg.status()
+            if not self.gripper_ok(st):
+                return
+            if st & Gripper.BUSY:
+                print("그리퍼가 움직이는 중: 잠시 뒤 다시 누르세요", flush=True)
+                return
+            start = self.rg.width()
+            print("집는 중..." if close else "놓는 중...", flush=True)
+            sent = self.rg_moving = True
+            self.rg.move(0.0 if close else GRIP_MAX, GRIP_FORCE if close else OPEN_FORCE)
+            t0, started = time.monotonic(), False
             while True:
+                self.pump(lambda: False, 0.03)
                 st = self.rg.status()
-                if not self.gripper_ok(st):
-                    return
-                if st & Gripper.BUSY:
-                    print("그리퍼가 움직이는 중: 잠시 뒤 다시 누르세요", flush=True)
-                    return
-                now, step = self.rg.width(), GRIP_STEPS[self.rg_step]
-                if close:
-                    target = max(0.0, now - step)
-                else:
-                    target = min(GRIP_MAX, now + step)
-                    if target <= now + 0.05:
-                        note = f" (최대 {GRIP_MAX:g} mm 제한)"
-                        break
-                if close and now <= 0.1:
-                    note = " (완전히 닫힘)"
+                if st & Gripper.LATCHED:
                     break
-                sent = self.rg_moving = True
-                self.rg.move(target, GRIP_FORCE if close else OPEN_FORCE)
-                t0 = time.monotonic()
-                while True:
-                    self.pump(lambda: False, 0.03)
-                    st = self.rg.status()
-                    if st & Gripper.LATCHED or (not st & Gripper.BUSY and time.monotonic() - t0 > 0.08):
-                        break
-                    if time.monotonic() - t0 > 3.0:
-                        raise RuntimeError("그리퍼가 멈추지 않음")
-                sent = self.rg_moving = False
-                if not self.gripper_ok(st):
-                    return
-                if st & Gripper.GRIPPED:
-                    note = " - 잡음" if close else " - 벌리다가 무언가에 닿음: 더 벌리지 마세요"
+                # BUSY 가 늦게 켜질 수 있어, 움직이기 시작한 것을 본 뒤에만 '멈춤' 을 믿음
+                started = started or bool(st & Gripper.BUSY) or abs(self.rg.width() - start) > 0.3
+                if not st & Gripper.BUSY and (started or time.monotonic() - t0 > 0.7):
                     break
-                if not self.held(key):
-                    break
-            print(f"그리퍼 폭 {self.rg.width():.1f} mm{note}", flush=True)
+                if time.monotonic() - t0 > 5.0:
+                    raise RuntimeError("그리퍼가 멈추지 않음")
+            sent = self.rg_moving = False
+            if not self.gripper_ok(st):
+                return
+            width = self.rg.width()
+            if close:
+                note = "잡음" if st & Gripper.GRIPPED else "완전히 닫힘" if width <= 1.0 else "물체를 잡지 못함"
+            elif width >= GRIP_MAX - 20.0:     # 최대 폭 근처에서 끝에 닿는 것은 정상
+                note = "놓음"
+            else:
+                note = "다 벌어지지 않음: 손가락 바깥쪽이 어딘가에 닿았는지 확인"
+            print(f"그리퍼 폭 {width:.1f} mm - {note}", flush=True)
         except OSError as e:
             raise RuntimeError(f"그리퍼와 통신 안 됨 ({RG_IP}): {e}")
         finally:
@@ -622,28 +684,45 @@ class KeyMove:
         if not self.ready():
             return False
         if self.singular():
-            print("거부: J3 또는 J5 가 0도 근처(특이점). 숫자키와 +/- 로 관절을 먼저 움직이세요", flush=True)
+            print("거부: " + self.singular_help(), flush=True)
             return False
         now = self.start_pose()
-        t = posx_to_tf(now)
+        base = posx_to_tf(now)
+        tcp = np.linalg.inv(self.flange(self.q)) @ base
         mm, dg = (v * n for v in STEPS[self.step])
         mm_s, deg_s = self.velocity()
+
+        def pose(f):   # 이동량의 f(0~1) 만큼 간 자세
+            t = base.copy()
+            if key in MOVES:
+                t[MOVES[key][0], 3] += MOVES[key][1] * mm * f
+            else:
+                axis, s = TURNS[key]
+                t[:3, :3] = rot_axis(np.eye(3)[axis], np.radians(s * dg * f)) @ t[:3, :3]
+            return t
+
+        # 끝까지 못 가면 닿는 데까지만
+        part = next((f for f in np.linspace(1.0, 0.05, 20) if self.arm_ok(pose(f), tcp, quiet=True)), None)
+        if part is None:
+            self.arm_ok(pose(0.05), tcp)
+            return False
+        if part < 1.0:
+            print("팔이 닿는 데까지만 이동", flush=True)
+        mm, dg = mm * float(part), dg * float(part)
         if key in MOVES:
             axis, s = MOVES[key]
-            t[axis, 3] += s * mm
             target = [*now]
             target[axis] += s * mm
             name = f"{'XYZ'[axis]} {s * mm:+g} mm"
         else:
             axis, s = TURNS[key]
-            t[:3, :3] = rot_axis(np.eye(3)[axis], np.radians(s * dg)) @ t[:3, :3]
-            target = tf_to_posx(t)
+            target = tf_to_posx(pose(part))
             name = f"R{'XYZ'[axis]} {s * dg:+g} deg"
         if not self.allowed(now, [target]):
             return False
         self.run(self.movel, MoveLine.Request(pos=[float(v) for v in target], vel=[mm_s, deg_s],
                                                   acc=[ACC_L, ACC_R],
-                                                  ref=0, mode=0, sync_type=1), name)
+                                                  ref=0, mode=0, sync_type=1), name, target)
         self.goal = list(target)
         return True
 
@@ -773,8 +852,8 @@ class KeyMove:
         if not self.pump(lambda: self.q is not None and self.chain is not None, 10.0):
             print("관절 값이나 로봇 모델이 안 들어옴: 로봇 연결 확인", flush=True)
             return False
-        if self.call(self.state, GetRobotState.Request()).robot_state != 1:
-            print("로봇이 대기 상태가 아님: 펜던트 확인", flush=True)
+        if self.robot_state() != 1 and not self.recover():
+            print("로봇이 대기 상태가 아니라서 종료", flush=True)
             return False
         # 툴/TCP 는 수동 모드(0)에서만 설정됨. 설정 후 자동 모드(1)로 복귀
         self.call(self.mode, SetRobotMode.Request(robot_mode=0))
@@ -800,15 +879,8 @@ class KeyMove:
             # 같은 키가 곧바로 또 옴: 연타인지, 누르고 있어서 반복이 시작된 것인지 잠깐 확인
             self.pump(lambda: self.repeat >= 3 or self.last_key != key, 0.1)
         if key in "gh":
-            if self.repeat == 1 or (self.held(key) and not self.blocked):
-                self.blocked = self.repeat > 1
-                self.gripper(key)
-                self.blocked = self.repeat > 1   # 잡았거나 한계면, 손을 뗐다 다시 눌러야 움직임
-            return
-        if key in "78":
             if self.repeat == 1:
-                self.rg_step = min(len(GRIP_STEPS) - 1, max(0, self.rg_step + (1 if key == "8" else -1)))
-                print(f"그리퍼 이동량: {GRIP_STEPS[self.rg_step]:g} mm", flush=True)
+                self.gripper(key)
             return
         if self.repeat >= 2:             # 키를 누르고 있는 중
             if motion and not self.blocked and self.held(key):
@@ -844,6 +916,153 @@ class KeyMove:
                 print("잠금 해제", flush=True)
         elif key == "m":
             self.free_on()
+        elif key == "c":
+            self.recover()
+
+    # ---------- 안전 정지 복구 ----------
+    def robot_state(self):
+        return self.call(self.state, GetRobotState.Request()).robot_state
+
+    def confirm(self, timeout=20.0):
+        # Enter 만 승낙. 다른 키나 시간 초과는 취소
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            rclpy.spin_once(self.node, timeout_sec=0.01)
+            key = self.read_key()
+            if key == "q":
+                raise Quit
+            if key:
+                return key in "\r\n"
+        return False
+
+    def change_state(self, st, control, timeout=8.0):
+        # 제어 명령을 보내고 상태가 바뀔 때까지 기다림. (서비스의 success 는 늘 True 라 상태로 확인)
+        self.call(self.control, SetRobotControl.Request(robot_control=control))
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout:
+            self.pump(lambda: False, 0.2)
+            now = self.robot_state()
+            if now != st:
+                return now
+        raise RuntimeError(f"상태가 {st}({STATES.get(st, '?')})에서 바뀌지 않음: 펜던트에서 복구하세요")
+
+    def over_limit(self):
+        # 마지막 알람에서 한계를 넘은 관절을 찾음. (관절 번호 0~5, 되돌릴 방향, 한계값 deg). 추측은 하지 않음
+        a = self.call(self.alarm, GetLastAlarm.Request()).log_alarm
+        text = " ".join(a.param)
+        who = re.search(r"Joint Axis (\d) angle beyond (min|max) limit", text)
+        if not who or not 1 <= int(who[1]) <= 6:
+            raise RuntimeError(f"관절 한계 알람이 아님 (알람 {a.index}: {text.strip() or '내용 없음'}). 펜던트에서 복구하세요")
+        limit = re.search(who[2] + r" range=(-?[\d.]+)", text)
+        if not limit:
+            raise RuntimeError(f"알람에서 관절 한계값을 읽지 못함 ({text.strip()}). 펜던트에서 복구하세요")
+        return int(who[1]) - 1, 1 if who[2] == "min" else -1, float(limit[1])
+
+    def joint_deg(self):
+        if self.q is None or time.monotonic() - self.q_time > 0.3:
+            raise RuntimeError("관절 값이 안 들어옴")
+        return np.degrees(self.q)
+
+    def back_inside(self, j, way, limit):
+        # 한계를 넘은 관절 하나만 조그로 천천히 안쪽으로. 무엇이든 예상과 다르면 멈춤
+        start = self.joint_deg()
+        goal = limit + way * REC_INSIDE
+        if (goal - start[j]) * way <= 0:
+            return                             # 이미 충분히 안쪽
+        old = {n: signal.signal(n, self.on_kill) for n in (signal.SIGHUP, signal.SIGTERM)}
+        self.jogging, self.moving = j, True
+        try:
+            if not self.call(self.jog, Jog.Request(jog_axis=j, move_reference=0, speed=way * REC_SPEED)).success:
+                raise RuntimeError("로봇이 조그를 거부함: 펜던트에서 복구하세요")
+            t0 = time.monotonic()
+            while True:
+                self.pump(lambda: False, 0.01)
+                q, t = self.joint_deg(), time.monotonic() - t0
+                gone = (q[j] - start[j]) * way
+                if (goal - q[j]) * way <= 0:
+                    break
+                if gone < -0.5:
+                    raise RuntimeError("반대 방향으로 움직여서 멈춤")
+                if np.max(np.abs(np.delete(q - start, j))) > 2.0:
+                    raise RuntimeError("다른 관절이 움직여서 멈춤")
+                if t > 3.0 and gone < 0.2:
+                    raise RuntimeError("조그 명령을 보냈지만 움직이지 않음: 펜던트에서 복구하세요")
+                if t > 20.0:
+                    raise RuntimeError("시간 초과로 멈춤")
+        finally:
+            try:
+                self.halt_jog(j)
+            finally:
+                for n, h in old.items():
+                    signal.signal(n, h)
+
+    @staticmethod
+    def on_kill(*_):
+        raise Quit                             # 터미널이 닫혀도 조그를 멈추고 끝내기 위해
+
+    def halt_jog(self, j):
+        # 멈춘 것이 확인될 때까지 속도 0 을 반복해서 보냄
+        t0, sent = time.monotonic(), 0.0
+        while time.monotonic() - t0 < 3.0:
+            now = time.monotonic()
+            if now - sent > 0.1:
+                self.jog.call_async(Jog.Request(jog_axis=j, move_reference=0, speed=0.0))
+                sent = now
+            rclpy.spin_once(self.node, timeout_sec=0.01)
+            if now - t0 > 0.4 and now - self.q_time < 0.3 and now - self.still_since > 0.2:
+                self.jogging, self.moving = None, False
+                return
+        print("!! 정지를 확인하지 못함: 비상정지 버튼을 누르세요 !!", flush=True)
+
+    def recover(self):
+        st = self.robot_state()
+        print(f"[복구] 로봇 상태 {st}: {STATES.get(st, '알 수 없음')}", flush=True)
+        if st == 1:
+            print("  복구할 것이 없음" + (" (자유모드 준비 중: 끝내려면 Enter)" if self.free else ""), flush=True)
+            return True
+        if st == 6:
+            print("  비상정지 버튼을 돌려서 푼 뒤 다시 C 를 누르세요", flush=True)
+            return False
+        if st != 8 and st not in REC_STEP:
+            print("  지금은 복구할 수 없는 상태. 자유모드 버튼을 놓고 로봇이 멈춘 뒤 다시 C", flush=True)
+            return False
+        self.locked = True
+        print("  서보가 켜지고, 한계를 넘은 관절이 있으면 천천히 움직임. 주변을 비우고 비상정지 버튼에 손을 두세요\n"
+              "  Enter: 시작   다른 키: 취소   (도중에 스페이스: 멈춤)", flush=True)
+        if not self.confirm():
+            print("  취소함", flush=True)
+            return False
+        turned = None
+        for _ in range(8):
+            st = self.robot_state()
+            if st == 1:
+                break
+            if st == 8:
+                j, way, limit = self.over_limit()
+                now = self.joint_deg()[j]
+                if (limit - now) * way > REC_MAX_OVER:
+                    raise RuntimeError(f"J{j + 1} 이 한계를 너무 많이 넘음 ({now:.1f}도): 펜던트에서 복구하세요")
+                print(f"  J{j + 1} = {now:.2f}도 (한계 {limit:g}도): {limit + way * REC_INSIDE:g}도까지 되돌림", flush=True)
+                self.back_inside(j, way, limit)
+                turned = j, way
+                print(f"  J{j + 1} = {self.joint_deg()[j]:.2f}도. 복구 모드 끝내기", flush=True)
+                self.change_state(8, 7)
+            elif st in REC_STEP:
+                control, what = REC_STEP[st]
+                print(f"  {what}...", flush=True)
+                self.change_state(st, control)
+            else:
+                raise RuntimeError(f"예상하지 못한 상태 {st}({STATES.get(st, '?')}): 펜던트 확인")
+        else:
+            raise RuntimeError("복구가 끝나지 않음: 펜던트에서 확인하세요")
+        if not self.call(self.mode, SetRobotMode.Request(robot_mode=1)).success:
+            raise RuntimeError("자동 모드로 바꾸지 못함: 다시 C")
+        self.free = False
+        print("[복구 완료] 대기 상태, 자동 모드. Enter 를 누르면 이동 키가 풀림", flush=True)
+        if turned:
+            print(f"  J{turned[0] + 1} 이 아직 한계 근처임. {turned[0] + 1} 을 누르고 "
+                  f"{'+' if turned[1] > 0 else '-'} 를 길게 눌러 충분히 풀어 주세요", flush=True)
+        return True
 
     def free_on(self):
         if self.free:
@@ -867,7 +1086,7 @@ class KeyMove:
         st = self.call(self.state, GetRobotState.Request()).robot_state
         if st != self.free_state:
             self.free_state = st
-            name = {1: "대기", 2: "움직이는 중", 4: "자유모드(티칭) 작동 중"}.get(st, "정지/알람: 펜던트 확인")
+            name = {1: "대기", 2: "움직이는 중", 4: "자유모드(티칭) 작동 중"}.get(st, f"{STATES.get(st, '알 수 없음')} -> C 를 눌러 복구 (sodreal 은 끄지 말 것)")
             print(f"  로봇 상태 {st}: {name}", flush=True)
 
     def free_off(self):
@@ -915,20 +1134,29 @@ def main():
     fd = sys.stdin.fileno()
     old = termios.tcgetattr(fd)
     app = KeyMove(node, fd)
+    log, result = Log("key_move"), "오류"
     try:
         tty.setcbreak(fd)
         if app.setup():
             app.loop()
-    except (KeyboardInterrupt, Quit):
-        pass
+            result = "완료"
+    except Quit:
+        result = "완료"
+    except KeyboardInterrupt:
+        result = "중단"
     except (Stopped, RuntimeError) as e:
         print(f"시작 중단 {e}", flush=True)
+        log.error(e)
+    except Exception as e:
+        log.error(e)
+        raise
     finally:
         try:
             if app.moving:
                 app.stop()
         finally:
             termios.tcsetattr(fd, termios.TCSADRAIN, old)
+            log.close(result)
             node.destroy_node()
             rclpy.shutdown()
 

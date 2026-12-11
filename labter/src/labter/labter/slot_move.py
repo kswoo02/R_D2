@@ -25,6 +25,8 @@ import rclpy
 from rclpy.signals import SignalHandlerOptions
 import DR_init
 
+from labter.run_log import Log
+
 ROBOT_ID, ROBOT_MODEL = "dsr01", "m0609"
 DR_init.__dsr__id, DR_init.__dsr__model = ROBOT_ID, ROBOT_MODEL
 TOOL, TCP = "Tool Weight", "GripperDA_v1"
@@ -233,6 +235,7 @@ def stop_robot(node):
 
 
 def main():
+    log, result = Log("slot_move"), "오류"
     # Ctrl+C 때 통신이 먼저 끊기면 정지 명령을 못 보내므로, 신호 처리를 직접 함
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = rclpy.create_node("slot_move", namespace=ROBOT_ID)
@@ -240,14 +243,17 @@ def main():
     code = 1
     try:
         run(node, "auto" in sys.argv[1:])
-        code = 0
+        code, result = 0, "완료"
     except (KeyboardInterrupt, EOFError):
+        result = "중단"
         print("\n중단", flush=True)
         stop_robot(node)
     except Exception as e:
         print(f"\n오류로 멈춤: {e}", flush=True)
+        log.error(e)
         stop_robot(node)
     finally:
+        log.close(result)
         node.destroy_node()
         rclpy.shutdown()
     sys.exit(code)

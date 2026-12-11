@@ -589,7 +589,11 @@ protected:
   std::vector<std::string> state_interface_types_;
 
   // We may need to distinguish the callback group based on the traits of the services.
+  // cb_group_        : stop / pause / resume (must run while a blocking motion is in progress)
+  // cb_group_motion_ : blocking motion commands (serialized with each other)
+  // default group    : everything else (state, pose, io, tool, ...)
   rclcpp::CallbackGroup::SharedPtr cb_group_;
+  rclcpp::CallbackGroup::SharedPtr cb_group_motion_;
   // DRFL 캐시만 읽는 가벼운 조회(get_robot_state, get_robot_mode)는 별도 그룹에 둔다.
   // 기본 그룹의 콜백이 DRFL 안에서 오래 걸려도 이 조회들은 응답한다.
   rclcpp::CallbackGroup::SharedPtr cb_group_query_;
