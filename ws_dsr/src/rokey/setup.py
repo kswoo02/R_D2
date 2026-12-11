@@ -30,6 +30,10 @@ setup(
             'simple_input = rokey.simple_input:main',
             'moveit_demo = rokey.moveit_py_demo:main',
             'grip_test = rokey.grip_test:main',
+            'pour_move = rokey.pour_move:main',
+            'lid_close = rokey.lid_close:main',
+            'shake_move = rokey.shake_move:main',
+            'full_process = rokey.full_process:main',
         ],
     },
 )
