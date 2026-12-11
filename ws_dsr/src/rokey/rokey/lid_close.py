@@ -25,6 +25,8 @@ import rclpy
 from rclpy.signals import SignalHandlerOptions
 import DR_init
 
+from rokey import run_signal
+
 from rokey.pour_move import (
     OPEN_FORCE, ROBOT_ID, START_J, TCP, TCP_SIM, TCP_SIM_POS, TOOL, Gripper, RunLog, append_csv, r2, stop_robot)
 
@@ -670,6 +672,7 @@ def main():
     DR_init.__dsr__node = node
     code = 1
     log = RunLog("auto" in args, prefix="lid_")
+    sig = run_signal.RunSignal("lid_close").start()    # /labter/run 신호: 수집기가 그동안 녹화
     result, error = "오류", ""
     try:
         run(node, log.auto, log, speed)
@@ -684,6 +687,7 @@ def main():
         stop_robot(node)
     finally:
         log.end(result)
+        sig.stop(result)
         try:
             row = write_run(log, result, error, "", speed)
             print(f"기록: lid_runs.csv, lid_steps.csv  (전체 {row['전체 시간(s)']} s)", flush=True)

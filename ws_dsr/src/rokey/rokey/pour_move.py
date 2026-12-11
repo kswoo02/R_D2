@@ -41,6 +41,8 @@ import rclpy
 from rclpy.signals import SignalHandlerOptions
 import DR_init
 
+from rokey import run_signal
+
 ROBOT_ID, ROBOT_MODEL = "dsr01", "m0609"
 DR_init.__dsr__id, DR_init.__dsr__model = ROBOT_ID, ROBOT_MODEL
 TOOL, TCP = "Tool Weight", "GripperDA_v1"
@@ -135,6 +137,7 @@ class RunLog:
         self.check_s = None                    # 경로 검사 시간
 
     def begin(self, no, name, bottle, kind, wait_s):
+        run_signal.phase(f"{self.prefix}{no} {name}")   # 수집기가 관절값 줄마다 단계 이름을 붙임
         self.cur = {"no": no, "name": name, "bottle": bottle, "kind": kind, "wait": wait_s,
                     "t": time.monotonic(), "retry": 0, "pos": None, "rot": None, "jerr": None, "width": None}
 
@@ -557,6 +560,7 @@ def main():
     DR_init.__dsr__node = node
     code = 1
     log = RunLog("auto" in sys.argv[1:])
+    sig = run_signal.RunSignal("pour_move").start()    # /labter/run 신호: 수집기가 그동안 녹화
     result, error = "오류", ""
     try:
         run(node, log.auto, log)
@@ -571,6 +575,7 @@ def main():
         stop_robot(node)
     finally:
         log.end(result)              # 하다 멈춘 단계도 남김
+        sig.stop(result)             # 동작이 끝났으니 녹화도 끝 (메모 입력 시간은 빼기)
         note = ""
         if result == "완료":
             try:

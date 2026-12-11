@@ -26,7 +26,7 @@ import rclpy
 from rclpy.signals import SignalHandlerOptions
 import DR_init
 
-from rokey import lid_close, pour_move, shake_move
+from rokey import lid_close, pour_move, run_signal, shake_move
 from rokey.pour_move import ROBOT_ID, RunLog, append_csv, r2, stop_robot
 
 PARTS = {
@@ -70,6 +70,7 @@ def main():
     t0 = time.monotonic()
     run_id = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     done, times, result, error, code = [], {}, "오류", "", 1
+    sig = None
     mode = ""
     if auto:
         print(f"자동 실행: {' -> '.join(PARTS[n][0] for n in chosen)}", flush=True)
@@ -82,6 +83,7 @@ def main():
             rclpy.shutdown()
             sys.exit(1)
         skip_step_asks()
+    sig = run_signal.RunSignal("full_process").start()    # 통합 실행 전체를 한 번에 녹화 (/labter/run)
     try:
         for k, name in enumerate(chosen, 1):
             title, prefix, run, write = PARTS[name]
@@ -117,6 +119,7 @@ def main():
         error = str(e)
         stop_robot(node)
     finally:
+        sig.stop(result)      # 동작이 끝났으니 녹화도 끝 (메모 입력 시간은 빼기)
         note = ""
         if result == "완료" and not auto:
             try:

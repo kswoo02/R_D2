@@ -30,6 +30,8 @@ import rclpy
 from rclpy.signals import SignalHandlerOptions
 import DR_init
 
+from rokey import run_signal
+
 from rokey.pour_move import (
     A_J, A_X, ACC_J, FAST, GRIP_FORCE, JOINT_LIMIT, JOINT_TOL, JUMP_LIMIT, LIFT, OPEN_FORCE,
     OPEN_WIDTH, PATH_DEG, PATH_MM, POS_TOL, RELEASE_GAP, ROBOT_ID, ROT_TOL, SIM_JOINT_TOL, SIM_POS_TOL,
@@ -385,6 +387,7 @@ def main():
     DR_init.__dsr__node = node
     code = 1
     log = RunLog("auto" in sys.argv[1:], prefix="shake_")
+    sig = run_signal.RunSignal("shake_move").start()    # /labter/run 신호: 수집기가 그동안 녹화
     result, error = "오류", ""
     try:
         run(node, log.auto, log)
@@ -399,6 +402,7 @@ def main():
         stop_robot(node)
     finally:
         log.end(result)
+        sig.stop(result)
         note = ""
         if result == "완료":
             try:
