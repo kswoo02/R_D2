@@ -80,24 +80,37 @@ function renderControls() {
 }
 
 // ---------- 시퀀스 ----------
+// ---------- 진행 상황: 모든 단계를 순서대로, 단계마다 상태를 붙인다 ----------
+let boardSig = "", prevDone = 0;
+function el(tag, cls, text) { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; }
 function renderSteps() {
+  const total = snap.steps.length;
+  const sig = [snap.state, snap.current, snap.done, snap.message, snap.steps.map((s) => s.label).join("|")].join("#");
+  if (sig === boardSig) return;                      // 바뀐 게 없으면 다시 그리지 않는다 (끝난 칸 효과가 끊기지 않게)
+  boardSig = sig;
+  const justDone = snap.done > prevDone ? snap.done - 1 : -1; prevDone = snap.done;
+  const stopped = (snap.state === "error" || snap.state === "estop") && snap.current >= 0;
+  const running = snap.state === "running" && snap.current >= 0;
   const box = $("steps"); box.textContent = "";
-  let group = "";
+  let nDone = 0, nWait = 0;
   snap.steps.forEach((s, i) => {
-    if (s.group !== group) {
-      group = s.group;
-      const g = document.createElement("div"); g.className = "group"; g.textContent = group; box.append(g);
-    }
-    const row = document.createElement("div");
-    const isNow = i === snap.current;
-    row.className = "step" + (i < snap.done ? " done" : "") + (isNow ? " now" : "") +
-                    (isNow && snap.state === "estop" ? " stopped" : "");
-    const n = document.createElement("span"); n.className = "n"; n.textContent = i < snap.done ? "✓" : s.id;
-    const t = document.createElement("span"); t.textContent = s.label;
-    row.append(n, t); box.append(row);
+    let kind = "wait", mark = String(s.id);
+    if (i < snap.done) { kind = "done"; mark = "✓"; nDone++; }
+    else if (stopped && i === snap.current) { kind = "fail"; mark = "✕"; }
+    else if (running && i === snap.current) { kind = "now"; }
+    else nWait++;
+    const c = el("li", "pt " + kind + (i === justDone ? " pop" : ""));
+    c.append(el("i", "", mark), el("span", "", s.label.replace(" (동쪽 선반)", "")));
+    box.append(c);
   });
+  // 지나온 구간만 초록 선으로 채운다
+  box.style.setProperty("--fill", `${Math.min(snap.done, total - 1) / Math.max(total - 1, 1)}`);
+  const parts = [`완료 ${nDone}`];
+  if (running) parts.push("진행 중 1");
+  if (stopped) parts.push(snap.state === "estop" ? "정지 1" : "실패 1");
+  parts.push(`대기 ${nWait}`);
+  $("board-count").textContent = parts.join("  ·  ");
 }
-
 function renderHero() {
   const total = snap.steps.length, cur = snap.current >= 0 ? snap.steps[snap.current] : null;
   const finished = snap.state === "ready" && snap.current < 0 && snap.done >= total;
@@ -109,7 +122,7 @@ function renderHero() {
       if (finished) { now = "혼합 완료"; sub = "비커를 확인하세요. 새로 시작하려면 초기화를 누르세요"; }
       else { now = "대기 중"; sub = "붓는 양과 섞는 방식을 정하고 혼합 시작을 누르세요"; }
       break;
-    case "running": now = cur ? cur.label : "시작하는 중"; sub = cur ? `${cur.group} · ${cur.id}/${total}단계` : ""; break;
+    case "running": now = cur ? cur.label : "시작하는 중"; sub = cur ? `${cur.id}/${total}단계` : ""; break;
     case "estop": now = "비상정지"; sub = (cur ? `“${cur.label}” 도중에 멈췄습니다. ` : "") + "로봇 상태를 확인한 뒤 초기화를 눌러 해제하세요"; break;
     default: now = "동작이 중단되었습니다"; sub = snap.message;
   }
@@ -143,8 +156,8 @@ function renderStepper() {
 
 function followCurrent() {
   const el = document.querySelector("#steps .step.now"); if (!el) return;
-  const box = $("steps").parentElement, r = el.getBoundingClientRect(), br = box.getBoundingClientRect();
-  if (r.top < br.top || r.bottom > br.bottom) box.scrollTop += r.top - br.top - box.clientHeight / 2;
+  // 시퀀스는 3D 화면 아래에 전부 펼쳐 보이므로 따라가기 스크롤은 하지 않는다
+  void el;
 }
 
 function render() {

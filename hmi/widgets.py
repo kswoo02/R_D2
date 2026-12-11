@@ -8,7 +8,7 @@ from PyQt5.QtWidgets import QWidget
 from config import JOINT_LIMITS
 from theme import INK, MUTED, PAPER, RED, RULE
 
-OFF = "#8A8F88"
+OFF = "#9AA6C0"
 
 
 class Led(QWidget):
@@ -67,12 +67,12 @@ class JointPanel(QWidget):
             top = pad + i * rh
             cy = top + rh * 0.42
             if i:
-                p.setPen(QPen(QColor("#C4C7BF"), 1))
+                p.setPen(QPen(QColor("#D3DCF0"), 1))
                 p.drawLine(QPointF(18, top), QPointF(w - 18, top))
             p.setFont(f_name); p.setPen(ink)
             p.drawText(QRectF(22, cy - 12, 50, 24), Qt.AlignLeft | Qt.AlignVCenter, f"J{i + 1}")
 
-            p.setPen(Qt.NoPen); p.setBrush(QColor("#D3D5CE"))
+            p.setPen(Qt.NoPen); p.setBrush(QColor("#DCE4F4"))
             p.drawRoundedRect(QRectF(x0, cy - 5, x1 - x0, 10), 2, 2)
 
             lim = JOINT_LIMITS[i]
@@ -135,7 +135,7 @@ class TrendPlot(QWidget):
         for i in range(5):
             frac = i / 4
             y = bot - (bot - top) * frac
-            p.setPen(QPen(QColor("#D3D5CE"), 1))
+            p.setPen(QPen(QColor("#DCE4F4"), 1))
             p.drawLine(QPointF(left, y), QPointF(right, y))
             p.setPen(QColor(MUTED))
             p.drawText(QRectF(4, y - 8, left - 12, 16), Qt.AlignRight | Qt.AlignVCenter,

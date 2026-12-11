@@ -21,16 +21,17 @@ from PyQt5.QtWidgets import (
 from config import (
     FORCE_PLOT_MAX_N, JOG_REFRESH_MS, JOG_REQUIRES_MANUAL, JOG_SPEED_DEFAULT, JOG_SPEED_MAX,
     JOG_SPEED_MIN, JOINT_LIMITS, LATENCY_PLOT_MAX_MS, MOVE_REQUIRES_AUTO, MOVE_SPEED_DEFAULT,
-    MOVE_SPEED_MAX, MOVE_SPEED_MIN, RELOCK_S, RX_TIMEOUT, TEMP_WARN,
+    MOVE_SPEED_MAX, MOVE_SPEED_MIN, RELOCK_S, RX_TIMEOUT,
 )
 from theme import (
     ALARM_STATES, GREEN, INK, MUTED, RED, STATE_HINT, STYLE, band_qss, state_style,
 )
 from widgets import JointPanel, Led, TrendPlot, OFF
 
-BAND_GREEN, BAND_RED = "#4ADE80", "#FF6B6B"     # 짙은 회색 띠 위에서 읽히는 색
+BAND_GREEN, BAND_RED = "#4CC9F0", "#FF7A7A"     # 짙은 회색 띠 위에서 읽히는 색
 
 from ros_worker import RosWorker as RobotWorker
+from gripper import GripperReader
 
 PAGE_ALARM = 3
 FILTERS = ["전체", "명령 이력", "INFO", "WARN", "ERROR"]
@@ -67,6 +68,23 @@ def button(text, kind=None, name=None, tip=None):
     return b
 
 
+class SegChoice(QWidget):
+    """드롭다운 대신 쓰는 선택 버튼 묶음. currentIndex()/currentIndexChanged 는 QComboBox 와 같다."""
+    currentIndexChanged = pyqtSignal(int)
+
+    def __init__(self, names):
+        super().__init__()
+        lay = QHBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(6)
+        self._group = QButtonGroup(self); self._group.setExclusive(True)
+        for i, n in enumerate(names):
+            b = button(n, "seg"); b.setCheckable(True); b.setChecked(i == 0)
+            self._group.addButton(b, i); lay.addWidget(b)
+        self._group.buttonClicked[int].connect(self.currentIndexChanged.emit)
+
+    def currentIndex(self):
+        return self._group.checkedId()
+
+
 def make_slider(lo, hi, value):
     s = QSlider(Qt.Horizontal)
     s.setRange(lo, hi); s.setValue(value)
@@ -95,23 +113,24 @@ class MainWindow(QMainWindow):
         self.resize(1280, 860)
         self.setStyleSheet(STYLE)
         self._state = None
-        self._mode = "MANUAL"
+        self._mode = None                # 로봇에서 처음 받을 때까지 모름
         self._last = None               # 마지막으로 받은 데이터
+        self._dirty = False             # 사용자가 입력칸을 고쳤으면 True (자동 채우기를 멈춘다)
+        self._move_sent_at = None       # 이동 명령을 보낸 시각 (이동이 끝날 때까지 입력칸을 다시 채우지 않는다)
+        self._seen_moving = False
+        self._need_fill = True          # 입력칸을 현재 값으로 한 번 채워야 하면 True (처음, 이동이 끝난 뒤, 방식을 바꿀 때)
         self._last_rx = None
-        self._rx_count = 0
         self._locked = True
         self._jogging = None            # ("J"|"T", 축, 방향)
         self._logs = []
         self._alarm_unseen = 0
-        self._lat = 0.0
-        self._last_seq, self._lost, self._recv = None, 0, 0
         self._collision = False
         self._build_ui()
         self._apply_state("NO_DATA")
         self._start_worker()
+        self._start_gripper()
 
         self._tick = QTimer(self); self._tick.timeout.connect(self._on_tick); self._tick.start(500)
-        self._rate_timer = QTimer(self); self._rate_timer.timeout.connect(self._update_rate); self._rate_timer.start(1000)
         self._jog_timer = QTimer(self); self._jog_timer.timeout.connect(self._send_jog)
         self._relock_timer = QTimer(self); self._relock_timer.setSingleShot(True)
         self._relock_timer.timeout.connect(lambda: self.btn_lock.setChecked(False))
@@ -182,7 +201,7 @@ class MainWindow(QMainWindow):
         g.setHorizontalSpacing(8); g.setVerticalSpacing(0); f.setFixedWidth(270)
         self.lbl_tcp = [QLabel("--") for _ in range(6)]
         self.lbl_speed, self.lbl_ang = QLabel("--"), QLabel("--")
-        self.lbl_temp, self.lbl_mode = QLabel("--"), QLabel("--")
+        self.lbl_mode = QLabel("--")
         r = 0
 
         def head(text):
@@ -202,7 +221,11 @@ class MainWindow(QMainWindow):
         g.setRowMinimumHeight(r, 12); r += 1
         head("움직임")
         row("선속도", self.lbl_speed); row("각속도", self.lbl_ang)
-        row("모터 온도 (최고)", self.lbl_temp); row("모드", self.lbl_mode, rule=False)
+        row("모드", self.lbl_mode)
+        g.setRowMinimumHeight(r, 12); r += 1
+        head("그리퍼 (RG2)")
+        self.lbl_gw, self.lbl_gs = QLabel("--"), QLabel("--")
+        row("폭", self.lbl_gw); row("상태", self.lbl_gs, rule=False)
         self.readout = f
         col.addWidget(f); col.addStretch()
         lay.addLayout(col)
@@ -214,10 +237,10 @@ class MainWindow(QMainWindow):
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         inner = QWidget(); lay = QHBoxLayout(inner); lay.setContentsMargins(0, 0, 4, 0); lay.setSpacing(16)
 
-        # 왼쪽: 관절 조그 + 직교 조그
+        # 왼쪽: 방향 제어(조그). 버튼을 누르는 동안만 움직인다.
         jog, jl = paper(margins=(24, 18, 24, 18), spacing=6)
-        jl.addWidget(label("조그", "pageTitle"))
-        jl.addWidget(label("버튼을 누르는 동안만 움직이고, 떼면 멈춥니다. 수동 모드에서 쓸 수 있습니다.", "pageHint", wrap=True))
+        jl.addWidget(label("방향 제어", "pageTitle"))
+        jl.addWidget(label("버튼을 누르는 동안만 움직이고, 떼면 멈춥니다.", "pageHint", wrap=True))
         jl.addSpacing(6)
         self.jog_btns, self.jog_vals, self.task_vals = [], [], []
         sp = QHBoxLayout()
@@ -235,14 +258,14 @@ class MainWindow(QMainWindow):
         jl.addStretch()
         lay.addWidget(jog, 1)
 
-        # 오른쪽: 목표 이동
-        mv, ml = paper(margins=(24, 18, 24, 18), spacing=8)
-        mv.setFixedWidth(390)
+        # 오른쪽: 목표 이동. 숫자 입력이 메인이고, 슬라이더는 보조다. 슬라이더는 놓는 순간 그 값으로 이동한다.
+        mv, ml = paper(margins=(28, 20, 28, 20), spacing=8)
         ml.addWidget(label("목표 이동", "pageTitle"))
-        ml.addWidget(label("관절은 도(°), 직선 이동은 mm 단위입니다. 자동 모드에서 쓸 수 있습니다.", "pageHint", wrap=True))
+        ml.addWidget(label("숫자를 입력하고 Enter 를 누르거나, 슬라이더를 끌었다 놓으면 그 위치로 이동합니다. "
+                           "관절은 도(°), 직선은 mm 입니다.", "pageHint", wrap=True))
         ml.addSpacing(6)
         ml.addWidget(label("이동 방식", "cap"))
-        self.cmb_move = QComboBox(); self.cmb_move.addItems(["관절 이동 (J1~J6)", "직선 이동 (X, Y, Z)"])
+        self.cmb_move = SegChoice(["관절 (J1~J6)", "직선 (X, Y, Z)"])
         ml.addWidget(self.cmb_move)
         self.move_stack = QStackedWidget()
         self.move_stack.setStyleSheet("QStackedWidget, QStackedWidget > QWidget { background: transparent; }")
@@ -251,35 +274,72 @@ class MainWindow(QMainWindow):
         for ed in self.edit_j + self.edit_t:
             v = QDoubleValidator(-9999, 9999, 2); v.setNotation(QDoubleValidator.StandardNotation)
             ed.setValidator(v); ed.setAlignment(Qt.AlignRight)
-        for stack_page, edits, names, cols in (
-                (QWidget(), self.edit_j, [f"J{i + 1}" for i in range(6)], 2),
-                (QWidget(), self.edit_t, ["X", "Y", "Z"], 1)):
-            g = QGridLayout(stack_page); g.setContentsMargins(0, 6, 0, 6); g.setHorizontalSpacing(10); g.setVerticalSpacing(8)
-            for i, (n, ed) in enumerate(zip(names, edits)):
-                ed.setMinimumWidth(90)
-                g.addWidget(label(n, "cap"), i // cols, (i % cols) * 2); g.addWidget(ed, i // cols, (i % cols) * 2 + 1)
+            ed.setMinimumWidth(110); ed.setMinimumHeight(34)
+        self.sliders = []
+        task_ranges = [(-900, 900), (-900, 900), (-300, 1200)]
+        for stack_page, edits, names, ranges in (
+                (QWidget(), self.edit_j, [f"J{i + 1}" for i in range(6)], [(-l, l) for l in JOINT_LIMITS]),
+                (QWidget(), self.edit_t, ["X", "Y", "Z"], task_ranges)):
+            g = QGridLayout(stack_page); g.setContentsMargins(0, 6, 0, 6); g.setHorizontalSpacing(12); g.setVerticalSpacing(10)
+            g.setColumnStretch(2, 1)
+            for i, (n, ed, (lo, hi)) in enumerate(zip(names, edits, ranges)):
+                sl = QSlider(Qt.Horizontal); sl.setRange(int(lo * 10), int(hi * 10)); sl.setValue(0)
+                sl.setFocusPolicy(Qt.ClickFocus)
+                self.sliders.append(sl)
+                ed.textChanged.connect(lambda t, sl=sl: self._edit_to_slider(sl, t))
+                sl.sliderPressed.connect(self._mark_dirty)
+                sl.valueChanged.connect(lambda v, ed=ed, sl=sl: sl.isSliderDown() and ed.setText(f"{v / 10:.1f}"))
+                sl.sliderReleased.connect(self._slider_released)                # 놓는 순간 이동
+                g.addWidget(label(n, "head"), i, 0); g.addWidget(ed, i, 1); g.addWidget(sl, i, 2)
             self.move_stack.addWidget(stack_page)
         self.cmb_move.currentIndexChanged.connect(self.move_stack.setCurrentIndex)
+        self.cmb_move.currentIndexChanged.connect(lambda _i: (self._mark_clean(), self._auto_fill()))
         ml.addWidget(self.move_stack)
-        self.btn_fill = button("현재 위치 가져오기", "outline", tip="입력칸을 로봇의 현재 값으로 채웁니다")
-        self.btn_fill.clicked.connect(self._fill_current)
-        ml.addWidget(self.btn_fill)
-        ml.addSpacing(8)
         sp2 = QHBoxLayout()
         self.lbl_move_speed = label("", "head")
         self.move_slider = make_slider(MOVE_SPEED_MIN, MOVE_SPEED_MAX, MOVE_SPEED_DEFAULT)
         self.move_slider.valueChanged.connect(lambda v: self.lbl_move_speed.setText(f"이동 속도 {v}%"))
         self.lbl_move_speed.setText(f"이동 속도 {MOVE_SPEED_DEFAULT}%")
         sp2.addWidget(self.lbl_move_speed); sp2.addSpacing(12); sp2.addWidget(self.move_slider, 1)
-        ml.addLayout(sp2)
-        ml.addSpacing(6)
-        self.btn_goto = button("이동 시작", "go", tip="자동 모드, 대기 상태에서만 누를 수 있습니다")
+        ml.addSpacing(6); ml.addLayout(sp2); ml.addSpacing(6)
+        row_b = QHBoxLayout()
+        self.btn_goto = button("이동 시작", "go", tip="입력한 위치로 바로 이동합니다 (Enter 도 같음)")
         self.btn_goto.clicked.connect(self._go_to)
-        ml.addWidget(self.btn_goto)
+        row_b.addWidget(self.btn_goto)
+        ml.addLayout(row_b)
+        for ed in self.edit_j + self.edit_t:
+            ed.returnPressed.connect(self.btn_goto.click)     # 숫자 입력 후 Enter 로 이동
+            ed.textEdited.connect(self._mark_dirty)
+            ed.textEdited.connect(lambda _t: self._relock_timer.isActive() and self._relock_timer.start(RELOCK_S * 1000))
         ml.addStretch()
-        lay.addWidget(mv)
+        mv.setMinimumWidth(520)
+        lay.addWidget(mv, 1)
         scroll.setWidget(inner)
         return scroll
+
+    def _slider_released(self):
+        if getattr(self, "_can_move_ui", False):
+            self.btn_goto.click()
+            return
+        if self._locked:
+            why = "잠금을 먼저 푸세요"
+        elif self._state != "STANDBY":
+            why = f"로봇이 대기(STANDBY) 상태가 아닙니다 (현재 {self._state})"
+        else:
+            why = "지금은 이동할 수 없습니다"
+        self.add_log("WARN", f"이동하지 않았습니다: {why}")
+        self._mark_clean()                       # 끈 값은 버리고 현재 위치로 되돌린다
+        self._auto_fill()
+
+    def _edit_to_slider(self, sl, text):
+        """숫자칸을 고치거나 자동으로 채워지면 슬라이더도 따라간다 (이동 명령은 보내지 않는다)."""
+        try:
+            v = int(round(float(text.replace(",", ".")) * 10))
+        except ValueError:
+            return
+        sl.blockSignals(True)
+        sl.setValue(max(sl.minimum(), min(sl.maximum(), v)))
+        sl.blockSignals(False)
 
     def _jog_grid(self, names, kind, value_list):
         """이름, −, +, 현재값 한 묶음을 2열로 배치한다."""
@@ -304,11 +364,10 @@ class MainWindow(QMainWindow):
         page = QWidget(); lay = QHBoxLayout(page); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(16)
         g = QGridLayout(); g.setSpacing(16)
         self.plot_speed = TrendPlot("TCP 선속도", "mm/s", ymin=0, ymax=1000, decimals=0)
-        self.plot_temp = TrendPlot("모터 온도 (최고)", "°C", ymin=30, ymax=70)
         self.plot_force = TrendPlot("TCP 외력", "N", ymin=0, ymax=FORCE_PLOT_MAX_N)
         self.plot_lat = TrendPlot("통신 지연", "ms", ymin=0, ymax=LATENCY_PLOT_MAX_MS)
-        g.addWidget(self.plot_speed, 0, 0); g.addWidget(self.plot_temp, 0, 1)
-        g.addWidget(self.plot_force, 1, 0); g.addWidget(self.plot_lat, 1, 1)
+        g.addWidget(self.plot_speed, 0, 0); g.addWidget(self.plot_force, 0, 1)
+        g.addWidget(self.plot_lat, 1, 0, 1, 2)
         lay.addLayout(g, 1)
 
         f, sg = paper(QGridLayout, margins=(20, 12, 20, 12)); f.setFixedWidth(290)
@@ -392,12 +451,11 @@ class MainWindow(QMainWindow):
         for b, m in ((self.btn_manual, "MANUAL"), (self.btn_auto, "AUTO")):
             b.setCheckable(True); grp.addButton(b)
             b.clicked.connect(lambda _=False, mode=m: self._command(lambda: self.req_mode.emit(mode)))
-        self.btn_manual.setChecked(True)
         self.btn_servo = button("서보 켜기")
         self.btn_pause = button("일시정지", "warn")
         self.btn_resume = button("재개", "go")
         self.btn_stop = button("정지")
-        self.btn_home = button("홈 위치로", "outline", tip="자동 모드, 대기 상태에서만 누를 수 있습니다")
+        self.btn_home = button("홈 위치로", "outline", tip="잠금을 풀고 대기 상태일 때 누를 수 있습니다")
         self.btn_estop = button("비상정지", "danger", "estop",
                                 tip="소프트웨어 정지입니다. 물리 비상정지 스위치를 대신하지 않습니다")
         self.btn_servo.clicked.connect(lambda: self._command(self.req_servo.emit))
@@ -469,7 +527,35 @@ class MainWindow(QMainWindow):
             self.req_jog_stop.emit()
             self._update_controls()
 
+    def _mark_clean(self):
+        self._dirty = False
+        self._need_fill = True
+
+    def _mark_dirty(self, _t=None):
+        self._dirty = True
+
+    def _auto_fill(self):
+        """입력칸을 로봇의 현재 값으로 계속 맞춘다. 사용자가 고치기 시작하면 멈춘다."""
+        if not self._need_fill or self._dirty or not self._last:
+            return
+        if self._move_sent_at is not None:
+            # 이동을 보낸 직후에는 아직 옛 위치다. 움직였다가 멈추면(또는 3초 안에 안 움직이면) 채운다
+            done = self._seen_moving and self._state == "STANDBY"
+            if not done and time.monotonic() - self._move_sent_at < 3.0:
+                return
+            self._move_sent_at = None
+        elif self._state not in ("STANDBY", "NO_DATA", "SAFE_OFF", "SAFE_OFF2"):
+            return
+        edits = self.edit_j + self.edit_t
+        if any(ed.hasFocus() for ed in edits):
+            return
+        if self.cmb_move.currentIndex() == 1 and not any(self._last["tcp"][:3]):
+            return                                      # TCP 값을 아직 못 받았다
+        self._fill_current()
+
     def _fill_current(self):
+        self._dirty = False
+        self._need_fill = False
         if not self._last:
             return
         vals = self._last["joints"] if self.cmb_move.currentIndex() == 0 else self._last["tcp"][:3]
@@ -489,10 +575,10 @@ class MainWindow(QMainWindow):
                 if abs(v) > JOINT_LIMITS[i]:
                     self.add_log("WARN", f"J{i + 1} 입력값이 가동 범위(±{JOINT_LIMITS[i]}°)를 벗어났습니다")
                     return
-        what = "관절 " + ", ".join(f"{v:g}" for v in vals) if use_joint else f"X {vals[0]:g}, Y {vals[1]:g}, Z {vals[2]:g}"
-        if not self._confirm("목표 이동", f"{what} 위치로 이동합니다.\n주변에 사람이나 장애물이 없는지 확인하세요.", "이동"):
-            return
         pct = self.move_slider.value()
+        self._dirty = False
+        self._need_fill = True                  # 이동이 끝나 값이 안정되면 입력칸을 새 위치로 한 번 채운다
+        self._move_sent_at, self._seen_moving = time.monotonic(), False
         if use_joint:
             self._command(lambda: self.req_move_joint.emit(vals, pct))
         else:
@@ -510,6 +596,7 @@ class MainWindow(QMainWindow):
         self.btn_stop.setEnabled(ok and st in ("MOVING", "PAUSED"))
         self.btn_home.setEnabled(can_move)
         self.btn_goto.setEnabled(can_move)
+        self._can_move_ui = can_move             # 슬라이더는 항상 끌 수 있고, 놓을 때 이동 가능 여부를 본다
         for b in (self.btn_manual, self.btn_auto):
             b.setEnabled(ok and st not in ("MOVING", "PAUSED"))
         jog_ok = ok and (self._mode == "MANUAL" or not JOG_REQUIRES_MANUAL) and (idle or self._jogging is not None)
@@ -583,6 +670,37 @@ class MainWindow(QMainWindow):
             sig.connect(getattr(self.worker, slot))
         self.worker_thread.start()
 
+    def _start_gripper(self):
+        """RG2 상태를 읽기 전용으로 1초마다 읽는다 (별도 스레드, 로봇 제어 경로와 무관)."""
+        self._grip_prev = None             # (연결, 잡음) 이전 값. 바뀔 때만 로그에 남긴다
+        self.grip_thread = QThread(self)
+        self.grip = GripperReader()
+        self.grip.moveToThread(self.grip_thread)
+        self.grip_thread.started.connect(self.grip.start)
+        self.grip.reading.connect(self._on_gripper)
+        self.grip_thread.start()
+
+    def _on_gripper(self, r):
+        ok, gripped = r["ok"], r["gripped"]
+        self._set_led(self.led_grip, self.t_grip, ok, "연결됨", "끊김")
+        if ok:
+            self.lbl_gw.setText(f"{r['width']:.1f} mm")
+            text = "동작 중" if r["busy"] else ("물체 잡음" if gripped else "빈손")
+            self.lbl_gs.setText(text)
+            self.lbl_gs.setStyleSheet(f"color: {GREEN if gripped else INK}; font-weight: 700;")
+        else:
+            self.lbl_gw.setText("--"); self.lbl_gs.setText("--"); self.lbl_gs.setStyleSheet("")
+        cur = (ok, gripped if ok else None)
+        if cur != self._grip_prev:
+            if self._grip_prev is None or cur[0] != self._grip_prev[0]:
+                if ok:
+                    self.add_log("INFO", "그리퍼(RG2) 연결됨")
+                else:
+                    self.add_log("WARN", f"그리퍼(RG2) 읽기 실패: {r['error']}")
+            elif ok:
+                self.add_log("INFO", "그리퍼: 물체를 잡음" if gripped else "그리퍼: 물체를 놓음")
+            self._grip_prev = cur
+
     def _set_conn_style(self, ok):
         # 상단 띠 배경이 짙은 회색이라 대시보드보다 밝은 초록/빨강을 쓴다
         self.conn.setStyleSheet(f"color: {BAND_GREEN if ok else BAND_RED}; font-weight: 700;")
@@ -605,7 +723,6 @@ class MainWindow(QMainWindow):
         self.status_panel.setEnabled(not stale)
         if stale:
             self._jog_release()
-            self._last_seq = None
             for led, txt in ((self.led_ros, self.t_ros), (self.led_ctrl, self.t_ctrl), (self.led_grip, self.t_grip),
                              (self.led_estop, self.t_estop), (self.led_coll, self.t_coll)):
                 led.set_color(OFF); txt.setText("--"); txt.setStyleSheet("")
@@ -622,10 +739,12 @@ class MainWindow(QMainWindow):
     def _on_data(self, d):
         now = time.monotonic()
         self._last, self._last_rx = d, now
-        self._rx_count += 1
         key = "PAUSED" if d.get("paused") and d["state"] == "MOVING" else d["state"]
         if key != self._state:
             self._apply_state(key)
+        if key == "MOVING":
+            self._seen_moving = True
+        self._auto_fill()
 
         mode = d.get("mode", "MANUAL")
         if mode != self._mode:
@@ -646,11 +765,8 @@ class MainWindow(QMainWindow):
         self.joint_panel.set_values(d["joints"])
         for lbl, v in zip(self.lbl_tcp, d["tcp"]):
             lbl.setText(f"{v:+.1f}")
-        self.lbl_speed.setText(f"{d['tcp_speed']:.0f} mm/s")
-        self.lbl_ang.setText(f"{d['ang_speed']:.1f} °/s")
-        tmax = max(d["motor_temp"])
-        self.lbl_temp.setText(f"{tmax:.1f} °C")
-        self.lbl_temp.setStyleSheet(f"color:{RED};" if tmax >= TEMP_WARN else "")
+        self.lbl_speed.setText("--" if d["tcp_speed"] is None else f"{d['tcp_speed']:.0f} mm/s")
+        self.lbl_ang.setText("--" if d["ang_speed"] is None else f"{d['ang_speed']:.1f} °/s")
         prog = d.get("progress")
         self.bar_progress.setValue(int(prog or 0))
         self.lbl_progress.setText("진행 중인 이동 없음" if prog is None
@@ -662,31 +778,27 @@ class MainWindow(QMainWindow):
         for lbl, v in zip(self.task_vals, d["tcp"][:3]):
             lbl.setText(f"{v:+.0f}")
 
-        # 통신: 지연은 보낸 시각과 받은 시각의 차이, 손실은 일련번호가 건너뛴 만큼
-        self._lat = 0.7 * self._lat + 0.3 * max(0.0, (now - d["stamp"]) * 1000)
-        seq = d["seq"]
-        if self._last_seq is not None and seq > self._last_seq + 1:
-            self._lost += seq - self._last_seq - 1
-        self._last_seq = seq
-        self._recv += 1
-        loss = 100.0 * self._lost / (self._recv + self._lost)
+        # 통신: 모두 컨트롤러와 실제로 주고받은 값이다 (상태 조회 왕복 시간, 조회 시간 초과 비율, 토픽 수신 횟수)
+        lat, loss, hz = d.get("latency_ms"), d.get("loss_pct"), d.get("topic_hz")
         link = d.get("link", {})
         self._set_led(self.led_ros, self.t_ros, link.get("ros2"), "연결됨", "끊김")
         self._set_led(self.led_ctrl, self.t_ctrl, link.get("controller"), "연결됨", "끊김")
-        self._set_led(self.led_grip, self.t_grip, link.get("gripper"), "연결됨", "끊김")
-        self.t_lat.setText(f"{self._lat:.1f} ms")
-        self.t_loss.setText(f"{loss:.1f} %")
+        self.t_lat.setText("--" if lat is None else f"{lat:.1f} ms")
+        self.t_loss.setText("--" if loss is None else f"{loss:.1f} %")
+        hz_txt = "-- Hz" if hz is None else f"{hz:.0f} Hz"
+        self.lbl_rate.setText(hz_txt); self.t_hz.setText(hz_txt)
 
         # 안전
         self._set_led(self.led_estop, self.t_estop, key != "EMERGENCY_STOP", "정상", "발동")
         self._set_led(self.led_coll, self.t_coll, not coll, "정상", "감지")
 
-        # 그래프
-        force = (sum(v * v for v in d["force"])) ** 0.5
-        self.plot_speed.push(d["tcp_speed"])
-        self.plot_temp.push(tmax)
-        self.plot_force.push(force)
-        self.plot_lat.push(self._lat)
+        # 그래프: 값이 있을 때만 그린다
+        if d["force"] is not None:
+            self.plot_force.push((sum(v * v for v in d["force"])) ** 0.5)
+        if d["tcp_speed"] is not None:
+            self.plot_speed.push(d["tcp_speed"])
+        if lat is not None:
+            self.plot_lat.push(lat)
 
     def _on_tick(self):
         self.clock.setText(datetime.now().strftime("%H:%M:%S"))
@@ -694,16 +806,13 @@ class MainWindow(QMainWindow):
                 and time.monotonic() - self._last_rx > RX_TIMEOUT):
             self._apply_state("NO_DATA")
 
-    def _update_rate(self):
-        self.lbl_rate.setText(f"{self._rx_count} Hz")
-        self.t_hz.setText(f"{self._rx_count} Hz")
-        self._rx_count = 0
-
     def closeEvent(self, e):
         # 워커 스레드의 이벤트 루프가 살아 있을 때 정리 슬롯을 실행해 끝날 때까지 기다린다
         # (동작 정지 -> 노드 정리). 스레드를 먼저 끝내면 정지 명령이 나가지 않는다.
         if self.worker_thread.isRunning():
             QMetaObject.invokeMethod(self.worker, "shutdown", Qt.BlockingQueuedConnection)
+        QMetaObject.invokeMethod(self.grip, "stop", Qt.BlockingQueuedConnection)
+        self.grip_thread.quit(); self.grip_thread.wait(1500)
         self.worker_thread.quit()
         if not self.worker_thread.wait(2000):
             self.worker_thread.terminate()

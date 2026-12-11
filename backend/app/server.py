@@ -1,7 +1,6 @@
 """랩퍼 웹 서버. FastAPI + WebSocket, 로봇 동작은 별도 스레드에서 실행한다.
 
-  시뮬레이션:  python3 backend/app/server.py
-  실제 로봇:   (ROS2 환경 적용 터미널에서) python3 backend/app/server.py --real
+  (ROS2 환경 적용 터미널에서) python3 backend/app/server.py   — 항상 실제 로봇
 
 비상정지는 소프트웨어 정지다. 물리 비상정지/펜던트에 손을 둔 상태에서만 실제 로봇을 쓴다.
 """
@@ -13,13 +12,15 @@ import threading
 
 import uvicorn
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from sequence import AMOUNTS, MODES, REAGENTS, build_steps
-from robot import Aborted, DsrDriver, RobotError, SimDriver
+from robot import Aborted, DsrDriver, RobotError
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # 화면 파일은 저장소 루트의 frontend/ (환경변수 LABPER_FRONTEND 로 바꿀 수 있다)
+GRID_JSON = os.path.abspath(os.path.join(HERE, "..", "..", "labter", "grid_coordinates.json"))   # 15cm 격자 좌표 (mm)
 FRONTEND = os.environ.get("LABPER_FRONTEND") or os.path.abspath(os.path.join(HERE, "..", "..", "frontend"))
 
 
@@ -47,12 +48,24 @@ class Labper:
     def snapshot(self):
         return {
             "state": self.state, "message": self.message, "driver": getattr(self.driver, "name", ""),
-            "real": self.real, "amounts": self.amounts, "mode": self.mode,
+            "real": self.real, "joints": self.joints(), "amounts": self.amounts, "mode": self.mode,
             "steps": self.steps, "current": self.current, "done": self.done,
             "reagents": [{"key": k, "name": n} for k, n in REAGENTS],
             "amount_options": list(AMOUNTS),
             "mode_options": [{"key": k, "name": n} for k, n in MODES.items()],
         }
+
+    def joints(self):
+        j = self.driver.joints() if self.driver and self.state != "connecting" else None
+        return [round(v, 4) for v in j] if j else None
+
+    def stream_joints(self):
+        """실제 로봇 모드에서 관절값을 화면에 10Hz 로 흘려 보낸다."""
+        import time
+        while True:
+            time.sleep(0.1)
+            if self.driver and self.listeners:
+                self.publish()
 
     def publish(self):
         if not self.loop:
@@ -162,6 +175,8 @@ def make_app(labper):
         labper.loop = asyncio.get_running_loop()
         labper.connect_async()
         threading.Thread(target=labper.watch_connection, daemon=True).start()
+        if labper.real:
+            threading.Thread(target=labper.stream_joints, daemon=True).start()
 
     @app.websocket("/ws")
     async def ws(websocket: WebSocket):
@@ -176,21 +191,21 @@ def make_app(labper):
         finally:
             labper.listeners.discard(websocket)
 
+    @app.get("/api/grid")
+    def grid():
+        return FileResponse(GRID_JSON, media_type="application/json")
+
     app.mount("/", StaticFiles(directory=FRONTEND, html=True), name="static")
     return app
 
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--real", action="store_true", help="실제 M0609 를 움직인다 (기본: 시뮬레이션)")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
     args = ap.parse_args()
-    if args.real:
-        factory = lambda: DsrDriver(os.path.join(HERE, "poses.yaml"))
-    else:
-        factory = SimDriver
-    uvicorn.run(make_app(Labper(factory, args.real)), host=args.host, port=args.port, log_level="warning")
+    factory = lambda: DsrDriver(os.path.join(HERE, "poses.yaml"))
+    uvicorn.run(make_app(Labper(factory, True)), host=args.host, port=args.port, log_level="warning")
 
 
 if __name__ == "__main__":

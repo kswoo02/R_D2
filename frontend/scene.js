@@ -4,8 +4,9 @@
 import * as THREE from "three";
 import { ColladaLoader } from "three/addons/loaders/ColladaLoader.js";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 
-const COLORS = { cuso4: "#2a66b8", methyl: "#e2572b" };
+const COLORS = { cuso4: "#2563eb", methyl: "#f0641e" };
 const NAMES = { cuso4: "황산구리", methyl: "메틸오렌지" };
 const POUR_DEG = { "적게": 55, "보통": 75, "많이": 95 };
 const POUR_LEVEL = { "적게": 0.016, "보통": 0.030, "많이": 0.046 };
@@ -15,13 +16,24 @@ const DOING = { pick: "집는 중", move_to_beaker: "비커로 이동 중", pour
 // ---- 작업대 배치 (미터, z 위쪽, 로봇 베이스가 원점) ----
 const BEAKER = new THREE.Vector3(0.0, 0.46, 0);
 const BEAKER_H = 0.12, BEAKER_R = 0.055;
-const SLOT = { cuso4: new THREE.Vector3(0.52, -0.12, 0.02), methyl: new THREE.Vector3(0.52, 0.06, 0.02),
-               spare: new THREE.Vector3(0.52, 0.24, 0.02) };
+// 맵 좌표는 labter/grid_coordinates.json (15cm 격자, mm, 베이스 기준). 백엔드가 /api/grid 로 내준다.
+// 행,열 = "0,0" (slot_move 1번), "0,2", "1,3" (lid_open 통). 파일이 바뀌면 새로고침만으로 따라온다.
+const GRID = await fetch("/api/grid").then((r) => (r.ok ? r.json() : null)).catch(() => null);
+if (!GRID) console.error("격자 좌표(/api/grid)를 읽지 못했다. 맵의 통 위치가 기본값으로 그려진다.");
+// 읽지 못했을 때의 기본값: 위 파일의 실측 기준 좌표(통 0,0 / 통 1,3 / 뚜껑 1,3)와 0,2 = 0,0 에서 y -300
+const FALLBACK = { bottle: { "0,0": { x: 717.55, y: 221.38, z: 104.7 }, "0,2": { x: 717.55, y: -78.62, z: 104.7 }, "1,3": { x: 570.68, y: -225.13, z: 100.93 } },
+                   lid: { "1,3": { x: 576.73, y: -219.56, z: 204.26 } } };
+const cellOf = (kind, key) => (GRID && GRID[kind] && GRID[kind][key]) || FALLBACK[kind === "통_옆으로_잡기" ? "bottle" : "lid"][key];
+const bottle00 = cellOf("통_옆으로_잡기", "0,0"), bottle02 = cellOf("통_옆으로_잡기", "0,2");
+const bottle13 = cellOf("통_옆으로_잡기", "1,3"), lid13 = cellOf("뚜껑_위에서_잡기", "1,3");
+const SLOT_Z = 0;                                                // 바닥에 둔다 (선반 높이는 코드에 없다)
+const SLOT = { cuso4: new THREE.Vector3(bottle00.x / 1000, bottle00.y / 1000, SLOT_Z), methyl: new THREE.Vector3(bottle02.x / 1000, bottle02.y / 1000, SLOT_Z) };
+const ANSWER = new THREE.Vector3(bottle13.x / 1000, bottle13.y / 1000, SLOT_Z);   // 1,3 칸
 const BOTTLE_HALF = 0.061;                  // 병 중심에서 마개 끝까지
 const Z_TRAVEL = 0.32;                      // 병을 든 채 이동하는 TCP 높이
 const HOME_Q = [0, 0, Math.PI / 2, 0, Math.PI / 2, 0];
 const LIMITS = [[-3.1, 3.1], [-1.9, 1.9], [-2.6, 2.6], [-3.1, 3.1], [-2.0, 2.0], [-3.1, 3.1]];
-const TOOL_LEN = 0.19;                      // 플랜지에서 그리퍼 끝(TCP)까지
+const TOOL_LEN = 0.205;                     // 플랜지에서 TCP 까지. slot_move.py 의 PICK_J/PICK_X 짝으로 계산(잔차 2.5mm 이하)
 
 // URDF(m0609.white.urdf)의 관절 원점/축. rpy 는 고정축 Rz·Ry·Rx → three 의 'ZYX' 순서.
 const JOINTS = [
@@ -36,26 +48,38 @@ const JOINTS = [
 // 조명 없는 단색 재질. 입체감은 윤곽선과 격자로 준다.
 const flat = (o) => new THREE.MeshBasicMaterial({ color: o.color, transparent: !!o.transparent, opacity: o.opacity ?? 1, side: o.side });
 const EDGE = "#26373f";
-function edge(mesh, angle = 30) {
-  mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, angle), new THREE.LineBasicMaterial({ color: EDGE })));
-}
+function edge() { /* 사실적인 표현: 만화 같은 윤곽선은 그리지 않는다 */ }
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const cylZ = (rt, rb, h, seg = 48, open = false) => new THREE.CylinderGeometry(rt, rb, h, seg, 1, open).rotateX(Math.PI / 2);
 const ease = (u) => (u < 0.5 ? 4 * u * u * u : 1 - Math.pow(-2 * u + 2, 3) / 2);
+
+// 확인용: 주소에 ?pose=0,0,90,0,90,0 (도) 를 붙이면 실제 값 대신 그 자세로 고정해서 그린다.
+const POSE_DEBUG = (() => { const p = new URLSearchParams(location.search).get("pose"); const v = p && p.split(",").map(Number); return v && v.length === 6 && v.every(Number.isFinite) ? v.map((d) => d * Math.PI / 180) : null; })();
 
 export function createBench(host) {
   const canvasBox = host.querySelector(".stage-canvas") || host;
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
+  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   canvasBox.append(renderer.domElement);
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color("#e4eaed");
+  scene.background = new THREE.Color("#d6e0e8");      // 실험실 배경: 벽 없이 하나의 밝은 회청색
+  scene.fog = new THREE.Fog("#d6e0e8", 2.6, 5.2);            // 바닥이 멀어지면 배경색으로 녹아 가장자리 선이 안 보인다
+  // 로봇 몸체만 조명을 받는다(나머지는 단색). 관절 경계와 둥근 면이 구분되게 한다.
+  // 반구 조명의 "하늘" 방향은 기본이 +Y 다. 이 장면은 Z 가 위라서 +Z 로 맞춘다 (안 맞추면 옆/아래면이 엉뚱하게 칠해진다)
+  const sky = new THREE.HemisphereLight("#ffffff", "#8fa0c8", 0.9); sky.position.set(0, 0, 1); scene.add(sky);
+  const sun = new THREE.DirectionalLight("#ffffff", 2.2); sun.position.set(1.2, -1.0, 2.2); scene.add(sun);
+  sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.01; sun.shadow.radius = 4;
+  Object.assign(sun.shadow.camera, { left: -1.4, right: 1.4, top: 1.4, bottom: -1.4, near: 0.3, far: 7 }); sun.shadow.camera.updateProjectionMatrix();
+  const pmrem = new THREE.PMREMGenerator(renderer);       // 유리와 로봇 표면에 비치는 부드러운 실내 반사광
+  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0;
   const camera = new THREE.PerspectiveCamera(34, 2, 0.05, 20);
   camera.up.set(0, 0, 1);
-  camera.position.set(1.3, -0.9, 0.95);
+  camera.position.set(1.7, -1.25, 0.9);
   const controls = new OrbitControls(camera, renderer.domElement);
-  controls.target.set(0.2, 0.22, 0.2);
+  controls.target.set(0.4, 0.1, 0.22);
   controls.enableDamping = true;
   controls.maxPolarAngle = Math.PI / 2 - 0.06;
   controls.minDistance = 0.7; controls.maxDistance = 3.2;
@@ -65,26 +89,104 @@ export function createBench(host) {
   // 작업대
   const table = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.2, 0.04),
     flat({ color: "#b4c2ca" }));
-  table.position.set(0.25, 0.3, -0.02); scene.add(table);
-  const grid = new THREE.GridHelper(1.5, 15, "#8fa1ab", "#c9d4da"); grid.rotation.x = Math.PI / 2; grid.position.set(0.25, 0.3, 0.0006); scene.add(grid);
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(8, 8), flat({ color: "#e4eaed" }));
-  floor.position.z = -0.04; scene.add(floor);
-
-  // 용액 선반 (동쪽)
-  const shelf = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.5, 0.02),
-    flat({ color: "#f4f7f8" }));
-  shelf.position.set(0.52, 0.06, 0.01); scene.add(shelf);
-  for (const k of ["cuso4", "methyl", "spare"]) {
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.036, 0.042, 48),
-      new THREE.MeshBasicMaterial({ color: "#5f7280", side: THREE.DoubleSide }));
-    ring.position.set(SLOT[k].x, SLOT[k].y, 0.0215); scene.add(ring);
+  table.visible = false;                          // 작업대 크기는 코드에 없다
+  // 바닥: 실험실 작업대. 어두운 에폭시 상판 + 금속 테두리 (윗면 z=-0.001)
+  const benchTop = new THREE.Mesh(new THREE.BoxGeometry(1.75, 1.4, 0.03), flat({ color: "#aab4bd" }));
+  benchTop.position.set(0.125, 0.25, -0.016); benchTop.castShadow = true; scene.add(benchTop);
+  // ---- 맵 꾸밈: 하늘색 발광 테두리, 로봇 아래 빛 번짐, 바닥 헤일로, 작업 반경 호 (M0609 사양 반경 0.9m) ----
+  const SKY = "#4cc9f0";
+  const glowTex = (inner, outer) => {
+    const cv = document.createElement("canvas"); cv.width = cv.height = 256;
+    const g = cv.getContext("2d"), gr = g.createRadialGradient(128, 128, 0, 128, 128, 128);
+    gr.addColorStop(0, inner); gr.addColorStop(1, outer); g.fillStyle = gr; g.fillRect(0, 0, 256, 256);
+    const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; return t;
+  };
+  const glowPlane = (size, tex, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(size, size), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }));
+    m.position.set(x, y, z); m.renderOrder = 1; scene.add(m);
+  };
+  // 상판 윗면: 반사 없는 균일한 무광 단색
+  { const top = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 1.4), new THREE.MeshBasicMaterial({ color: "#2a3238", toneMapped: false }));
+    top.position.set(0.125, 0.25, 0.0004); scene.add(top);
+    const sh = new THREE.Mesh(new THREE.PlaneGeometry(1.75, 1.4), new THREE.ShadowMaterial({ opacity: 0.5 }));   // 빛 번짐 없이 그림자만
+    sh.position.set(0.125, 0.25, 0.0008); sh.receiveShadow = true; scene.add(sh); }
+  const glassMatReal = () => new THREE.MeshPhysicalMaterial({ color: "#e4f4f8", metalness: 0, roughness: 0.04, transparent: true, opacity: 0.3,
+    clearcoat: 0, side: THREE.DoubleSide, depthWrite: false });
+  const BX0 = -0.75, BX1 = 1.0, BY0 = -0.45, BY1 = 0.95, EZ = 0.002, ET = 0.007;               // 상판 범위(위 BoxGeometry 와 같음)
+  const glowEdge = flat({ color: "#c3cbd2" });
+  for (const [w, d, x, y] of [[BX1 - BX0, ET, (BX0 + BX1) / 2, BY0], [BX1 - BX0, ET, (BX0 + BX1) / 2, BY1], [ET, BY1 - BY0, BX0, (BY0 + BY1) / 2], [ET, BY1 - BY0, BX1, (BY0 + BY1) / 2]]) {
+    const e = new THREE.Mesh(new THREE.BoxGeometry(w, d, 0.004), glowEdge); e.position.set(x, y, EZ); scene.add(e);
   }
+  const plate = benchTop;
+  // 실험실 방: 바닥(밝은 에폭시), 작업대 다리, 안쪽 벽 두 면과 초록 띠
+  const FLOOR_Z = -0.85;
+  // 바닥 타일: 아주 옅은 줄눈 (60cm 간격). 멀어지면 안개에 녹아 사라진다
+  const tileCv = document.createElement("canvas"); tileCv.width = tileCv.height = 256;
+  { const g = tileCv.getContext("2d"); g.fillStyle = "#d1dbe3"; g.fillRect(0, 0, 256, 256); g.fillStyle = "#bfcbd6"; g.fillRect(0, 0, 256, 3); g.fillRect(0, 0, 3, 256); }
+  const tileTex = new THREE.CanvasTexture(tileCv); tileTex.colorSpace = THREE.SRGBColorSpace;
+  tileTex.wrapS = tileTex.wrapT = THREE.RepeatWrapping; tileTex.repeat.set(20, 20); tileTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), new THREE.MeshBasicMaterial({ map: tileTex }));
+  floor.position.z = FLOOR_Z; scene.add(floor);
+  const floorShadow = new THREE.Mesh(new THREE.PlaneGeometry(12, 12), new THREE.ShadowMaterial({ opacity: 0.28 }));
+  floorShadow.position.z = FLOOR_Z + 0.001; floorShadow.receiveShadow = true; scene.add(floorShadow);
+  // 바닥 안전선: 작업대 둘레의 노란 테이프 사각형
+  { const tapeMat = new THREE.MeshBasicMaterial({ color: "#f2b705" }), X0 = -0.87, X1 = 1.12, Y0 = -0.57, Y1 = 1.07, T = 0.05;
+    for (const [w, d, x, y] of [[X1 - X0, T, (X0 + X1) / 2, Y0], [X1 - X0, T, (X0 + X1) / 2, Y1], [T, Y1 - Y0, X0, (Y0 + Y1) / 2], [T, Y1 - Y0, X1, (Y0 + Y1) / 2]]) {
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(w, d), tapeMat); m.position.set(x, y, FLOOR_Z + 0.002); scene.add(m);
+    } }
+  // 작업대 다리: 가는 금속 기둥 네 개
+  const legMat = new THREE.MeshStandardMaterial({ color: "#8e9aa5", roughness: 0.6, metalness: 0.3 });
+  for (const [lx, ly] of [[-0.68, -0.38], [0.93, -0.38], [-0.68, 0.88], [0.93, 0.88]]) {
+    const leg = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.05, 0.82), legMat);
+    leg.position.set(lx, ly, -0.03 - 0.41); leg.castShadow = true; scene.add(leg);
+  }
+  // 실험 소품: 작업 칸에서 떨어진 안쪽 모서리에 삼각 플라스크, 비커, 시험관 꽂이
+  const labGlass = () => glassMatReal();
+  const lathe = (pts) => new THREE.LatheGeometry(pts.map(([r, h]) => new THREE.Vector2(r, h)), 40).rotateX(Math.PI / 2);
+  const liquidMat = (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.15, transparent: true, opacity: 0.9 });
+  function flask(x, y, c) {
+    const f = new THREE.Mesh(lathe([[0.0, 0], [0.05, 0], [0.052, 0.004], [0.03, 0.09], [0.017, 0.12], [0.017, 0.16], [0.021, 0.163]]), labGlass()); f.position.set(x, y, 0);
+    const l = new THREE.Mesh(lathe([[0.0, 0.004], [0.047, 0.004], [0.031, 0.06], [0.0, 0.06]]), liquidMat(c)); l.position.set(x, y, 0);
+    l.castShadow = true; scene.add(f, l);
+  }
+  function beakerProp(x, y, c) {
+    const w = new THREE.Mesh(cylZ(0.035, 0.035, 0.09, 32, true), labGlass()); w.position.set(x, y, 0.045);
+    const bt = new THREE.Mesh(cylZ(0.035, 0.035, 0.003, 32), labGlass()); bt.position.set(x, y, 0.0015);
+    const l = new THREE.Mesh(cylZ(0.033, 0.033, 0.04, 32), liquidMat(c)); l.position.set(x, y, 0.022);
+    l.castShadow = true; scene.add(w, bt, l);
+  }
+  flask(0.93, 0.89, "#7ec8e3"); flask(0.86, 0.9, "#e8a05a"); beakerProp(0.93, 0.79, "#9ad1a0");
+  { // 시험관 꽂이
+    const rack = new THREE.Group(), wood = new THREE.MeshStandardMaterial({ color: "#c9d1d8", roughness: 0.7 });
+    const bar = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.05, 0.012), wood); bar.position.z = 0.07; rack.add(bar);
+    for (const sx of [-0.09, 0.09]) { const lg = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.05, 0.075), wood); lg.position.set(sx, 0, 0.037); rack.add(lg); }
+    const cols = ["#7ec8e3", "#e8a05a", "#9ad1a0", "#d98aa8", "#7ec8e3"];
+    cols.forEach((c, i) => {
+      const x = -0.075 + i * 0.0375;
+      const tube = new THREE.Mesh(cylZ(0.0085, 0.0085, 0.11, 20, true), labGlass()); tube.position.set(x, 0, 0.1);
+      const liq = new THREE.Mesh(cylZ(0.007, 0.007, 0.05, 20), liquidMat(c)); liq.position.set(x, 0, 0.075); liq.castShadow = true;
+      rack.add(tube, liq);
+    });
+    rack.position.set(-0.6, 0.89, 0); rack.rotation.z = 0.08; scene.add(rack);
+  }
+
+
+  // 격자 칸 표시: 요청한 세 칸(0,0 / 0,2 / 1,3)만 바닥에 원으로 그린다
+  for (const [pos, color] of [[SLOT.cuso4, "#6f86b8"], [SLOT.methyl, "#6f86b8"], [ANSWER, "#4cc9f0"]]) {
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.04, 0.05, 48), new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }));
+    ring.position.set(pos.x, pos.y, 0.002); scene.add(ring);
+  }
+  // 1,3 칸: 통 + 뚜껑 (lid_open). 뚜껑은 위에서 잡는 점(z)에 얇은 원판으로 표시
+  const jar = new THREE.Mesh(cylZ(0.04, 0.04, 0.2, 40), glassMatReal());
+  jar.position.set(ANSWER.x, ANSWER.y, 0.1); edge(jar, 30); scene.add(jar);
+  const lid = new THREE.Mesh(cylZ(0.042, 0.042, 0.012, 40), new THREE.MeshStandardMaterial({ color: "#2fb6e0", roughness: 0.35, metalness: 0.1 })); lid.castShadow = true;
+  lid.position.set(lid13.x / 1000, lid13.y / 1000, lid13.z / 1000); scene.add(lid);
 
   // 작업 반경 안전 테이프 (노란색) 와 비커 트레이
   const tape = new THREE.Mesh(new THREE.RingGeometry(0.205, 0.225, 96), new THREE.MeshBasicMaterial({ color: "#f2b705", side: THREE.DoubleSide }));
-  tape.position.z = 0.0008; scene.add(tape);
+  tape.position.z = 0.0008; tape.visible = false;     // 안전 반경은 코드에 없다
   const tray = new THREE.Mesh(cylZ(0.085, 0.085, 0.006, 64), flat({ color: "#f4f7f8" }));
-  tray.position.set(BEAKER.x, BEAKER.y, 0.003); scene.add(tray);
+  tray.position.set(BEAKER.x, BEAKER.y, 0.003); tray.visible = false;   // 비커 위치는 코드에 없다
 
   // ---- 로봇 ----
   const root = new THREE.Group(); scene.add(root);
@@ -94,11 +196,14 @@ export function createBench(host) {
   const bodyMat = flat({ color: "#f7f9fa" });
   function addMesh(group, file) {
     loader.load(`robot/m0609/MF0609_${file}.dae`, (dae) => {
+      // ColladaLoader 는 Z_UP 파일을 Y_UP 으로 보이게 X축 -90도 돌려 놓는다. 이 장면은 Z 가 위라서 그 회전을 되돌린다.
+      // (돌린 채로 두면 메시마다 링크 원점 기준으로 90도 틀어져 부품이 따로 떨어져 보인다)
+      dae.scene.rotation.set(0, 0, 0);
       dae.scene.scale.setScalar(0.001);
       dae.scene.traverse((o) => {
         if (!o.isMesh) return;
         const col = o.material.color ? o.material.color.clone() : new THREE.Color("#f1f3f2");
-        o.material = flat({ color: col });
+        o.material = new THREE.MeshStandardMaterial({ color: col, roughness: 0.85, metalness: 0, side: THREE.DoubleSide }); o.castShadow = true;
         edge(o, 28);
               });
       group.add(dae.scene);
@@ -117,33 +222,43 @@ export function createBench(host) {
 
   // RG2 풍의 그리퍼 + TCP
   const tool = new THREE.Group(); tool.position.z = TOOL_LEN; rot[5].add(tool);
-  const dark = flat({ color: "#46535b" });
-  const grey = flat({ color: "#c9d2d7" });
+  const shade = (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.5, metalness: 0.15 });
+  const dark = shade("#46535b"), grey = shade("#c9d2d7");
+  const BODY_TOP = 0.0875;                              // 몸체 아래면. 손가락은 여기서 TCP 까지 이어진다
   const mount = new THREE.Mesh(cylZ(0.038, 0.038, 0.022), grey); mount.position.z = 0.011;
+  const neck = new THREE.Mesh(cylZ(0.03, 0.03, 0.01), dark); neck.position.z = 0.027;
   const body = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.055, 0.065), dark); body.position.z = 0.055;
-  const fingers = [-1, 1].map((s) => {
-    const f = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.03, 0.075), grey);
-    return f;
-  });
-  rot[5].add(mount, body, ...fingers);
+  // 손가락: 몸체 아래면에 붙은 가로 팔 + TCP 까지 내려오는 세로 손가락. 폭에 따라 팔 길이가 늘어난다.
+  const FING_H = TOOL_LEN - BODY_TOP;
+  const fingers = [], arms = [];
+  for (const s of [-1, 1]) {
+    fingers.push(new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.03, FING_H), grey));
+    arms.push(new THREE.Mesh(new THREE.BoxGeometry(1, 0.03, 0.016), grey));
+  }
+  [mount, neck, body, ...fingers, ...arms].forEach((m) => edge(m, 30));
+  [mount, neck, body, ...fingers, ...arms].forEach((m) => { m.castShadow = true; });
+  rot[5].add(mount, neck, body, ...fingers, ...arms);
   let fingerX = 0.05, fingerTarget = 0.05;
   function placeFingers() {
-    fingers[0].position.set(-fingerX, 0, TOOL_LEN - 0.045);
-    fingers[1].position.set(fingerX, 0, TOOL_LEN - 0.045);
+    [-1, 1].forEach((sg, i) => {
+      fingers[i].position.set(sg * fingerX, 0, BODY_TOP + FING_H / 2);
+      const x0 = 0.04, len = Math.max(0.02, Math.abs(fingerX - x0) + 0.007);   // 몸체 안쪽(x0)에서 손가락까지
+      arms[i].scale.x = len;
+      arms[i].position.set(sg * (x0 + (fingerX - x0) / 2), 0, BODY_TOP + 0.008);
+    });
   }
   placeFingers();
 
   // ---- 병 / 비커 ----
-  function makeBottle(key) {
+  function makeBottle(key) {          // 투명한 유리병 + 안의 시약 + 마개
     const g = new THREE.Group();
-    const glass = flat({ color: COLORS[key], roughness: 0.15, metalness: 0,
-                                                   transparent: true, opacity: 0.88, clearcoat: 0.6 });
-    const bodyM = new THREE.Mesh(cylZ(0.03, 0.03, 0.08), glass); bodyM.position.z = -0.021;
-    const neck = new THREE.Mesh(cylZ(0.0145, 0.0145, 0.03), glass); neck.position.z = 0.034;
-    const cap = new THREE.Mesh(cylZ(0.0175, 0.0175, 0.014), dark); cap.position.z = 0.054;
-    const label = new THREE.Mesh(cylZ(0.0306, 0.0306, 0.034), flat({ color: "#f7f9fa", roughness: 0.6 }));
-    label.position.z = -0.021;
-    [bodyM, neck, cap, label].forEach((m) => { g.add(m); });
+    const bodyM = new THREE.Mesh(cylZ(0.03, 0.03, 0.08), glassMatReal()); bodyM.position.z = -0.021;
+    const neck = new THREE.Mesh(cylZ(0.0145, 0.0145, 0.03), glassMatReal()); neck.position.z = 0.034;
+    const liquid = new THREE.Mesh(cylZ(0.0268, 0.0268, 0.052), new THREE.MeshStandardMaterial({ color: COLORS[key], roughness: 0.12, metalness: 0, transparent: true, opacity: 0.92 }));
+    liquid.position.z = -0.032;
+    const cap = new THREE.Mesh(cylZ(0.0175, 0.0175, 0.014), new THREE.MeshStandardMaterial({ color: "#1b222b", roughness: 0.45, metalness: 0.1 })); cap.position.z = 0.054;
+    liquid.castShadow = true; cap.castShadow = true;
+    [bodyM, neck, liquid, cap].forEach((m) => { g.add(m); });
     g.userData.radius = 0.03;
     return g;
   }
@@ -331,9 +446,11 @@ export function createBench(host) {
   // ---- 라벨 (DOM) ----
   const labelBox = host.querySelector(".stage-labels");
   const mk = (cls) => { const d = document.createElement("div"); d.className = "tag " + cls; labelBox.append(d); return d; };
-  const tagBeaker = mk("tag-beaker"), tagShelf = mk("tag-shelf"), tagCu = mk("tag-cu"), tagMo = mk("tag-mo"), tagSpare = mk("tag-spare");
+  const tagBeaker = mk("tag-beaker"), tagShelf = mk("tag-shelf"), tagCu = mk("tag-cu"), tagMo = mk("tag-mo"), tagAnswer = mk("tag-answer");
   const tagAct = mk("tag-act");
-  tagCu.textContent = NAMES.cuso4; tagMo.textContent = NAMES.methyl; 
+  tagAnswer.textContent = "1,3 · 정답 위치"; tagCu.textContent = "0,0 · 통";
+  beaker.visible = false; tagBeaker.style.display = "none"; tagMo.textContent = "0,2 · 통";   // 좌표가 코드에 없는 물건 숨김
+  
   const proj = new THREE.Vector3();
   function place(el, world, dx = 0, dy = 0) {
     proj.copy(world).project(camera);
@@ -347,7 +464,8 @@ export function createBench(host) {
   let t0 = 0;
   function frame() {
     const dt = Math.min(clock.getDelta(), 0.05); t0 += dt;
-    if (!frozen) {
+    if (live) { q = live; setQ(q); }          // 실제 로봇: 팔은 실제 관절값만 따른다
+    else if (!frozen) {
       if (!play && queue.length) { play = { seg: queue.shift(), t: 0 }; if (play.seg.grip === "close") fingerTarget = fingerTarget; if (play.seg.grip === "open") fingerTarget = 0.05; if (play.seg.grip === "close" && !holdObj) fingerTarget = 0.03; }
       if (play) {
         play.t += dt;
@@ -389,6 +507,7 @@ export function createBench(host) {
     // 라벨 위치
     bottles.cuso4.getWorldPosition(wp); place(tagCu, wp.clone().add(V(0, 0, 0.075)));
     bottles.methyl.getWorldPosition(wp); place(tagMo, wp.clone().add(V(0, 0, 0.075)));
+    place(tagAnswer, V(ANSWER.x, ANSWER.y, 0.04));
     beaker.getWorldPosition(wp); place(tagBeaker, V(wp.x, wp.y, 0), 0, 8);
     tool.getWorldPosition(wp); place(tagAct, wp, 22, -26);
     tagCu.style.opacity = holdObj === "cuso4" ? 0 : 1; tagMo.style.opacity = holdObj === "methyl" ? 0 : 1;
@@ -404,9 +523,26 @@ export function createBench(host) {
   requestAnimationFrame(frame);
 
   // ---- 서버 상태 반영 ----
+  let live = null, liveDone = -1;
+  // 실제 로봇 모드: 끝난 단계들까지의 물건 위치/액체 상태를 한꺼번에 재현한다 (팔은 실제 값을 따른다)
+  function syncProps(done, steps) {
+    settle(0, []);
+    for (const st of steps.slice(0, done)) {
+      for (const seg of scriptFor(st)) { setQ(seg.qs[seg.qs.length - 1]); root.updateMatrixWorld(true); seg.events.forEach(runEvent); }
+    }
+    for (const k of ["cuso4", "methyl"]) liq[k].level = liq[k].target;
+    liq.mix = liq.mixTarget;
+    queue.length = 0; play = null; stream.visible = false;
+  }
   let lastCurrent = -2, prevIdle0 = false, prevState = "", first = true;
   settle(0, []);                                  // 서버 상태를 받기 전에도 물건을 제자리에 둔다
   function update(snap) {
+    if (snap.real) {
+      live = POSE_DEBUG || snap.joints;
+      const cur = snap.current >= 0 ? snap.steps[snap.current] : null;
+      tagAct.textContent = !cur ? "" : snap.state === "estop" ? "정지" : DOING[cur.action] + (cur.params.amount ? ` · ${cur.params.amount}` : "");
+      return;
+    }
     if (first) { first = false; settle(snap.current >= 0 ? snap.current : snap.done, snap.steps); }
     const idle0 = snap.current < 0 && snap.done === 0;
     if (idle0 && !prevIdle0) settle(0, snap.steps);

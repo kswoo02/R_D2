@@ -1,4 +1,4 @@
-"""랩퍼 로봇 드라이버. SimDriver 는 로봇 없이 화면 확인용, DsrDriver 는 실제 M0609 + RG2.
+"""랩퍼 로봇 드라이버. DsrDriver 는 실제 M0609 + RG2.
 
 DsrDriver 는 ROS2 환경(sod)이 적용된 터미널에서만 import 가 된다.
 """
@@ -19,37 +19,6 @@ class RobotError(Exception):
     pass
 
 
-class SimDriver:
-    """각 단계를 시간만 흘려 보낸다. 중단 신호에 즉시 반응한다."""
-    name = "시뮬레이션"
-
-    def __init__(self, step_seconds=3.4):  # 3D 화면의 동작 한 단계가 끝나는 시간에 맞춘다
-        self.step_seconds = step_seconds
-        self._abort = threading.Event()
-
-    def connect(self):
-        return True
-
-    def is_connected(self):
-        return True
-
-    def prepare_run(self):
-        self._abort.clear()
-
-    def run_step(self, step):
-        end = time.time() + self.step_seconds
-        while time.time() < end:
-            if self._abort.is_set():
-                raise Aborted()
-            time.sleep(0.05)
-
-    def stop(self):
-        self._abort.set()
-
-    def close(self):
-        pass
-
-
 class DsrDriver:
     """두산 M0609 + RG2(DO 1,2). 이 PC 에서 DSR_ROBOT2 를 부르면 DDS 로 로봇 노트북에 전달된다."""
     name = "실제 로봇"
@@ -62,22 +31,22 @@ class DsrDriver:
         self.pour_cfg = cfg["pour"]
         self.shake_cfg = cfg["shake"]
         self.vel, self.acc = cfg["speed"]["vel"], cfg["speed"]["acc"]
-        missing = [k for k, v in self.poses.items() if not v]
-        if missing:
-            raise RobotError("poses.yaml 에 좌표가 비어 있습니다: " + ", ".join(missing))
         self._abort = threading.Event()
         self._dsr = None
         self._connected = False
+        self._joints = None
 
     # ---- 연결 ----
     def connect(self):
         import rclpy
         import DR_init
-        DR_init.__dsr__id, DR_init.__dsr__model = self.ROBOT_ID, self.ROBOT_MODEL
+        # 클래스 안에서 DR_init.__dsr__id 처럼 쓰면 이름이 _DsrDriver__dsr__id 로 바뀌므로 setattr 로 넣는다
+        setattr(DR_init, "__dsr__id", self.ROBOT_ID)
+        setattr(DR_init, "__dsr__model", self.ROBOT_MODEL)
         if not rclpy.ok():
             rclpy.init()
         node = rclpy.create_node("labper_motion", namespace=self.ROBOT_ID)
-        DR_init.__dsr__node = node
+        setattr(DR_init, "__dsr__node", node)
         import DSR_ROBOT2 as dsr
         from DR_common2 import posj
         self._dsr, self._posj = dsr, posj
@@ -105,9 +74,28 @@ class DsrDriver:
         self._MoveStop = MoveStop
         self._stop_node = rclpy.create_node("labper_stop", namespace=self.ROBOT_ID)
         self._stop_cli = self._stop_node.create_client(MoveStop, "motion/move_stop")
+        # 실제 관절값: dsr_controller2 가 내는 /dsr01/joint_states 를 그대로 구독한다
+        from sensor_msgs.msg import JointState
+        self._joints = None
+        self._stop_node.create_subscription(JointState, "joint_states", self._on_joint_states, 10)
         self._stop_exec = SingleThreadedExecutor()
         self._stop_exec.add_node(self._stop_node)
         threading.Thread(target=self._stop_exec.spin, daemon=True).start()
+
+    def _on_joint_states(self, msg):
+        # /dsr01/joint_states 에는 발행자가 둘이다: joint_state_broadcaster(실제 값)와
+        # joint_state_publisher(기본값 0). 후자의 전부 0 메시지가 실제 값을 덮지 않게 건너뛴다.
+        if not any(msg.position):
+            return
+        pos = dict(zip(msg.name, msg.position))
+        try:
+            self._joints = [float(pos[f"joint_{i}"]) for i in range(1, 7)]   # rad
+        except KeyError:
+            pass
+
+    def joints(self):
+        """실제 로봇 관절각 [rad] 6개. 아직 못 받았으면 None."""
+        return self._joints
 
     def is_connected(self):
         if not self._connected:
@@ -119,6 +107,10 @@ class DsrDriver:
 
     # ---- 동작 ----
     def prepare_run(self):
+        # 좌표가 비어 있으면 연결(관절 표시)은 되지만 동작 시작은 거부한다
+        missing = [k for k, v in self.poses.items() if not v]
+        if missing:
+            raise RobotError("poses.yaml 에 좌표가 비어 있습니다: " + ", ".join(missing))
         self._abort.clear()
 
     def stop(self):

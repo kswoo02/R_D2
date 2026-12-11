@@ -11,7 +11,6 @@
                 motion/move_pause, motion/move_resume, motion/move_stop, motion/jog, motion/jog_multi
 
 화면에서 값을 받지 못하는 것(0 또는 None 으로 채운다):
-    motor_temp  -> 0 (이 컨트롤러는 온도를 토픽으로 내보내지 않는다. 화면에 0°C 로 보인다)
     progress    -> None (이동 진행률 없음)
     link.gripper -> gripper_joint_states 토픽이 1초 안에 들어오는지 (그리퍼 노드 동작 여부이며, 실제 그리퍼 하드웨어까지 확인하지는 않는다)
 """
@@ -23,7 +22,7 @@ import rclpy
 from PyQt5.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
 from sensor_msgs.msg import JointState
 
-from dsr_msgs2.srv import (GetCurrentPosx, GetRobotMode, GetRobotState, GetToolForce, Jog,
+from dsr_msgs2.srv import (GetCurrentPosj, GetCurrentPosx, GetRobotMode, GetRobotState, GetToolForce, Jog,
                            JogMulti, MoveJoint, MoveLine, MovePause, MoveResume, MoveStop,
                            SetRobotControl, SetRobotMode)
 
@@ -31,6 +30,7 @@ from config import HOME_POSE, JOG_DEADMAN_S, JOG_REQUIRES_MANUAL, MOVE_REQUIRES_
 
 ROBOT_ID = "dsr01"
 PERIOD_MS = 200
+POS_QUERY_S = 0.25                 # 움직이는 동안 관절·TCP 위치 조회 간격 (응답이 5~15ms 라 부담이 적다). 멈춰 있을 때는 SLOW_QUERY_S
 SLOW_QUERY_S = 1.0                 # 위치·힘·모드 조회 간격 (로봇에 묻는 서비스는 느리게)
 CTRL_TIMEOUT_S = 3.0                # 컨트롤러 응답이 이만큼 없으면 '끊김'
 CLIENT_RESET_S = 4.0               # 끊김이 이만큼 이어지면 서비스 클라이언트를 새로 만든다
@@ -38,9 +38,10 @@ SPIN_MS = 10                       # 수신 처리 주기
 SPIN_BURST = 30                    # 한 번에 처리할 최대 이벤트 수
 MOVE_RATE = 90.0                     # 목표 이동 100% 일 때 [deg/s]
 LIN_RATE = 250.0                     # 직선 이동 100% 일 때 [mm/s]
+# 번호는 dsr_common2 의 DRFC.py(STATE_*) 정의를 따른다
 STATE_NAMES = {0: "INITIALIZING", 1: "STANDBY", 2: "MOVING", 3: "SAFE_OFF", 4: "TEACHING",
-               5: "SAFE_STOP", 6: "EMERGENCY_STOP", 7: "EMERGENCY_STOP", 8: "HOMMING",
-               9: "RECOVERY", 10: "SAFE_STOP", 11: "SAFE_OFF", 15: "NOT_READY"}
+               5: "SAFE_STOP", 6: "EMERGENCY_STOP", 7: "HOMMING", 8: "RECOVERY",
+               9: "SAFE_STOP2", 10: "SAFE_OFF2", 15: "NOT_READY"}
 
 
 class RosWorker(QObject):
@@ -57,22 +58,30 @@ class RosWorker(QObject):
         self._slow_stamp = {}
         self._node = None
         self._clients = {}
-        self._q = [0.0] * 6
-        self._q_stamp = 0.0
+        self._q = None                    # 실제 관절각 [deg]. get_current_posj 응답을 받기 전에는 None
+        self._q_stamp = 0.0               # joint_states 토픽을 마지막으로 받은 시각 (연결 표시용)
+        self._posj_stamp = 0.0            # get_current_posj 응답을 마지막으로 받은 시각
+        self._posx_stamp = 0.0            # get_current_posx 응답을 마지막으로 받은 시각
+        self._topic_n = 0                 # joint_states 메시지 수 (수신 주기 계산용)
+        self._topic_hz = None
+        self._topic_t = time.monotonic()
+        self._rtt = None                  # 상태 조회 왕복 시간 [ms]
+        self._results = []                # 최근 조회 결과 (1 = 응답, 0 = 시간 초과) → 손실률
+        self._goal = None                 # 진행 중인 이동 목표 (진행률 계산용)
         self._g_stamp = 0.0
         self._state = "NOT_READY"
         self._state_ok = False
         self._state_stamp = 0.0
         self._mode = "MANUAL"
         self._paused = False
-        self._tcp = [0.0] * 6
-        self._force = [0.0] * 3
+        self._tcp = None                  # 실제 TCP [x,y,z,rx,ry,rz]. 응답을 받기 전에는 None
+        self._force = None
         self._prev_tcp = None
         self._prev_tcp_t = 0.0
         self._prev_q = None
         self._prev_t = None
-        self._lin = 0.0
-        self._ang = 0.0
+        self._lin = None                  # 속도는 위치 응답이 두 번 이상 와야 계산된다
+        self._ang = None
         self._inflight = {}               # 이름 -> 아직 응답이 안 온 조회 요청
         self._jog_kind = None
         self._jog_deadline = 0.0
@@ -86,6 +95,7 @@ class RosWorker(QObject):
             ("state", GetRobotState, "system/get_robot_state"),
             ("get_mode", GetRobotMode, "system/get_robot_mode"),
             ("posx", GetCurrentPosx, "aux_control/get_current_posx"),
+            ("posj", GetCurrentPosj, "aux_control/get_current_posj"),
             ("force", GetToolForce, "aux_control/get_tool_force"),
             ("control", SetRobotControl, "system/set_robot_control"),
             ("set_mode", SetRobotMode, "system/set_robot_mode"),
@@ -174,13 +184,10 @@ class RosWorker(QObject):
         self._g_stamp = time.monotonic()
 
     def _on_joint(self, msg):
-        # joint_states 는 name 순서가 보장되지 않아 이름으로 정렬한다 (joint_1 ... joint_6)
-        by_name = dict(zip(msg.name, msg.position))
-        try:
-            self._q = [math.degrees(by_name[f"joint_{i}"]) for i in range(1, 7)]
-        except KeyError:
-            return
+        # joint_states 값은 컨트롤러에서 갱신이 멈춰 있는 경우가 있어 화면 값으로 쓰지 않는다.
+        # 연결 표시(토픽이 들어오는지)와 수신 주기에만 쓰고, 관절각은 get_current_posj 로 읽는다.
         self._q_stamp = time.monotonic()
+        self._topic_n += 1
 
     # ---------- 서비스 호출 (응답을 기다리지 않는다) ----------
     def _call(self, key, req, on_done=None, what=None):
@@ -199,7 +206,7 @@ class RosWorker(QObject):
                 return
             ok = getattr(res, "success", True)
             if what and not ok:
-                self._log("ERROR", f"{what}: 컨트롤러가 거부했습니다")
+                self._log("ERROR", f"{what}: 컨트롤러가 거부했습니다 (상태 {self._state}, 모드 {self._mode})")
             if on_done:
                 on_done(res)
         fut.add_done_callback(done)
@@ -210,6 +217,7 @@ class RosWorker(QObject):
     def estop(self):
         # 소프트웨어 정지일 뿐이다. 물리 비상정지 스위치를 대신하지 않는다.
         self._send_jog_stop()
+        self._goal = None
         r = MoveStop.Request(); r.stop_mode = 0           # DR_QSTOP_STO
         self._log("ERROR", "비상정지 (소프트웨어)", "command")
         self._call("stop", r, what="비상정지")
@@ -223,7 +231,7 @@ class RosWorker(QObject):
     @pyqtSlot()
     def servo_on(self):
         r = SetRobotControl.Request()
-        r.robot_control = 3 if self._state == "SAFE_OFF" else 2   # RESET_SAFET_OFF / RESET_SAFET_STOP
+        r.robot_control = 3 if self._state in ("SAFE_OFF", "SAFE_OFF2") else 2   # RESET_SAFET_OFF / RESET_SAFET_STOP
         self._log("INFO", "서보 켜기", "command")
         self._call("control", r, what="서보 켜기")
 
@@ -253,7 +261,9 @@ class RosWorker(QObject):
         r.acc = r.vel * 2
         r.time = 0.0; r.radius = 0.0; r.mode = 0; r.blend_type = 0
         r.sync_type = 1                                   # ASYNC: 응답을 기다리지 않고 바로 돌려받는다
-        self._call("movej", r, what="관절 이동")
+        if self._call("movej", r, what="관절 이동") and self._q is not None:
+            self._goal = {"kind": "J", "target": [float(v) for v in pos], "start": list(self._q),
+                          "sent": time.monotonic(), "moved": False, "done_at": None}
 
     @pyqtSlot(int)
     def go_home(self, pct):
@@ -271,13 +281,18 @@ class RosWorker(QObject):
     def move_linear(self, x, y, z, pct):
         if not self._can_move():
             return
+        if self._tcp is None:
+            self._log("WARN", "현재 TCP 값을 아직 받지 못해 직선 이동을 막았습니다 (자세를 알 수 없음)")
+            return
         r = MoveLine.Request()
         r.pos = [x, y, z] + list(self._tcp[3:])           # 자세는 현재 값 유지
         r.vel = [max(1.0, pct / 100 * LIN_RATE), 60.0]
         r.acc = [r.vel[0] * 2, 120.0]
         r.time = 0.0; r.radius = 0.0; r.ref = 0; r.mode = 0; r.blend_type = 0; r.sync_type = 1
         self._log("INFO", f"직선 이동 X{x:g} Y{y:g} Z{z:g} ({pct}%)", "command")
-        self._call("movel", r, what="직선 이동")
+        if self._call("movel", r, what="직선 이동"):
+            self._goal = {"kind": "L", "target": [x, y, z], "start": list(self._tcp[:3]),
+                          "sent": time.monotonic(), "moved": False, "done_at": None}
 
     # ---------- 조그 ----------
     def _can_jog(self):
@@ -345,6 +360,7 @@ class RosWorker(QObject):
     def stop(self):
         if self._state == "MOVING":
             self._paused = False
+            self._goal = None
             r = MoveStop.Request(); r.stop_mode = 1       # DR_QSTOP
             self._log("INFO", "정지", "command")
             self._call("stop", r, what="정지")
@@ -355,15 +371,34 @@ class RosWorker(QObject):
         if self._inflight.get(key):
             return
         self._inflight[key] = True
+        t0 = time.monotonic()
+        state = {"closed": False}
+
+        def record(ok):
+            self._results.append(1 if ok else 0)
+            del self._results[:-200]
 
         def done(res):
+            if state["closed"]:
+                return
+            state["closed"] = True
             self._inflight[key] = False
+            ms = (time.monotonic() - t0) * 1000
+            if key == "state":
+                self._rtt = ms if self._rtt is None else 0.7 * self._rtt + 0.3 * ms
+            record(True)
             on_done(res)
+
+        def timeout():
+            if not state["closed"]:
+                state["closed"] = True
+                self._inflight[key] = False
+                record(False)
         if not self._call(key, req, done):
             self._inflight[key] = False
         else:
-            # 응답이 영영 안 와도 다음 주기에 다시 시도할 수 있도록 시간 제한
-            QTimer.singleShot(1500, lambda: self._inflight.__setitem__(key, False))
+            # 응답이 영영 안 와도 다음 주기에 다시 시도할 수 있도록 시간 제한 (이 경우 손실로 센다)
+            QTimer.singleShot(1500, timeout)
 
     def _spin(self):
         node = self._node
@@ -372,11 +407,46 @@ class RosWorker(QObject):
         for _ in range(SPIN_BURST):
             rclpy.spin_once(node, timeout_sec=0)
 
+    def _progress(self, now):
+        """진행 중인 이동의 진행률 [%]. 목표까지 남은 거리를 실제 위치로 계산한다. 이동이 없으면 None."""
+        g = self._goal
+        if g is None:
+            return None
+        if self._state == "MOVING":
+            g["moved"] = True
+        if g["done_at"] is not None:
+            if now - g["done_at"] > 2.0:
+                self._goal = None
+                return None
+            return 100.0
+        if g["moved"] and self._state != "MOVING":
+            g["done_at"] = now
+            return 100.0
+        if not g["moved"] and now - g["sent"] > 3.0:       # 보냈는데 움직이지 않았다
+            self._goal = None
+            return None
+        if g["kind"] == "J":
+            cur, tgt, st = self._q, g["target"], g["start"]
+            total = max(abs(a - b) for a, b in zip(st, tgt))
+            rem = max(abs(a - b) for a, b in zip(cur, tgt))
+        else:
+            cur, tgt, st = self._tcp[:3], g["target"], g["start"]
+            total, rem = math.dist(st, tgt), math.dist(cur, tgt)
+        if total < 0.5:
+            return None
+        return max(0.0, min(100.0, 100.0 * (1.0 - rem / total)))
+
     def _poll(self):
         now = time.monotonic()
 
         def on_state(res):
-            self._state = STATE_NAMES.get(res.robot_state, "NOT_READY")
+            new = STATE_NAMES.get(res.robot_state)
+            if new is None:
+                new = "NOT_READY"
+                self._log("WARN", f"알 수 없는 로봇 상태 번호 {res.robot_state}")
+            if new != self._state:
+                self._log("INFO", f"로봇 상태: {self._state} → {new} ({res.robot_state})")
+            self._state = new
             self._state_ok = True
             self._state_stamp = time.monotonic()
 
@@ -391,6 +461,16 @@ class RosWorker(QObject):
                 if self._prev_tcp is not None and t > self._prev_tcp_t:
                     self._lin = math.dist(tcp[:3], self._prev_tcp[:3]) / (t - self._prev_tcp_t)
                 self._tcp, self._prev_tcp, self._prev_tcp_t = tcp, tcp, t
+                self._posx_stamp = t
+
+        def on_posj(res):
+            if res.success:
+                t = time.monotonic()
+                q = [float(v) for v in res.pos[:6]]
+                if self._prev_q is not None and t > self._prev_t:
+                    self._ang = max(abs(a - b) for a, b in zip(q, self._prev_q)) / (t - self._prev_t)
+                self._prev_q, self._prev_t = q, t
+                self._q, self._posj_stamp = q, t
 
         def on_force(res):
             if res.success:
@@ -404,10 +484,14 @@ class RosWorker(QObject):
             if now - self._slow_stamp.get("mode", 0.0) >= SLOW_QUERY_S:
                 self._slow_stamp["mode"] = now
                 self._query("get_mode", GetRobotMode.Request(), on_mode)
-            if now - self._slow_stamp.get("posx", 0.0) >= SLOW_QUERY_S:
+            pos_s = POS_QUERY_S if self._state == "MOVING" else SLOW_QUERY_S   # 움직일 때만 빠르게
+            if now - self._slow_stamp.get("posx", 0.0) >= pos_s:
                 self._slow_stamp["posx"] = now
                 r = GetCurrentPosx.Request(); r.ref = 0
                 self._query("posx", r, on_posx)
+            if now - self._slow_stamp.get("posj", 0.0) >= pos_s:
+                self._slow_stamp["posj"] = now
+                self._query("posj", GetCurrentPosj.Request(), on_posj)
             if now - self._slow_stamp.get("force", 0.0) >= SLOW_QUERY_S:
                 self._slow_stamp["force"] = now
                 r = GetToolForce.Request(); r.ref = 0
@@ -418,10 +502,10 @@ class RosWorker(QObject):
             self._send_jog_stop()
             self._log("WARN", "조그 신호가 끊겨 정지했습니다")
 
-        # 각속도는 관절 값(토픽, 자주 갱신)의 변화로 계산한다
-        if self._prev_t is not None and now > self._prev_t:
-            self._ang = max(abs(a - b) for a, b in zip(self._q, self._prev_q)) / (now - self._prev_t)
-        self._prev_t, self._prev_q = now, list(self._q)
+        # 수신 주기: joint_states 토픽이 실제로 들어오는 횟수
+        if now - self._topic_t >= 1.0:
+            self._topic_hz = self._topic_n / (now - self._topic_t)
+            self._topic_n, self._topic_t = 0, now
 
         joints_ok = now - self._q_stamp < 1.0
         ctrl_ok = self._state_ok and now - self._state_stamp < CTRL_TIMEOUT_S
@@ -448,14 +532,20 @@ class RosWorker(QObject):
                 self._log("WARN", "컨트롤러 서비스 응답이 없습니다. 관절 값만 표시하고 제어는 막습니다")
         else:
             self._ctrl_warned = False
+        # 관절각과 TCP 는 컨트롤러가 실제로 알려 준 값만 화면에 보낸다. 아직 못 받았으면 보내지 않는다.
+        if (self._q is None or self._tcp is None
+                or now - self._posj_stamp > 3.0 or now - self._posx_stamp > 3.0):
+            return
         self._seq += 1
+        loss = (100.0 * (1 - sum(self._results) / len(self._results))) if self._results else None
         self.data_received.emit({
             "state": self._state, "paused": self._paused, "mode": self._mode,
             "joints": list(self._q), "tcp": list(self._tcp),
             "tcp_speed": self._lin, "ang_speed": self._ang,
-            "motor_temp": [0.0] * 6,
-            "force": list(self._force), "collision": self._state == "SAFE_STOP",
-            "progress": None,
+            "force": list(self._force) if self._force is not None else None,
+            "collision": self._state == "SAFE_STOP",
+            "progress": self._progress(now),
+            "latency_ms": self._rtt, "loss_pct": loss, "topic_hz": self._topic_hz,
             "link": {"ros2": joints_ok, "controller": ctrl_ok, "gripper": now - self._g_stamp < 1.0},
             "stamp": now, "seq": self._seq,
         })
