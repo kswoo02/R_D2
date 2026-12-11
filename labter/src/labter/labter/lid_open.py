@@ -105,15 +105,16 @@ BODY_HIGH = 45.0       # 눕힌 그리퍼로 통 위에 갈 때는 딴 "통 위"
 TURN = 360.0           # 푸는 각도 (deg). 덜 풀리면 늘리고, 일찍 풀리면 줄임
 PITCH = 3.0            # 열면서 한 바퀴에 팔이 스스로 올라가는 높이 (mm). 나머지는 뚜껑이 팔을 밀어 올림 (실제로는 7.3 mm 올라옴).
                        # 7.3 으로 올렸을 때 통이 옆으로 밀려 멈춘 적이 있어 3 으로 되돌림
-GRIP_FORCE = 20.0      # 뚜껑 잡는 힘 (N, RG2 최대 40). 미끄러지면 올리고, 찌그러지거나 밀려나면 내림
-# 잡을 때와 열려고 돌릴 때의 순응제어 강성 (N/m, Nm/rad). X, Y 가 무르면 통을 미는 대신 팔이 뚜껑을 따라감
-GRIP_STIFF = [1000.0, 1000.0, 3000.0, 200.0, 200.0, 200.0]
+GRIP_FORCE = 25.0      # 뚜껑 잡는 힘 (N, RG2 최대 40). 미끄러지면 올리고, 찌그러지거나 밀려나면 내림
+# 잡아서 열 때까지 쓰는 순응제어 강성 (N/m, Nm/rad). X, Y 가 무르면 통을 미는 대신 팔이 뚜껑을 따라감
 OPEN_STIFF = [1000.0, 1000.0, 500.0, 200.0, 200.0, 200.0]
 SHIFT_MAX = 8.0        # 잡거나 열면서 팔이 옆으로 이보다 밀리면 오류로 멈춤 (mm)
 # 잘 열릴 때는 0.5 Nm, 3 N, 옆으로 1.8 mm 였음. 이보다 커지면 어긋난 것으로 보고, 제자리로 되돌려 놓았다가 다시 잡고 돌림
 OPEN_NM, OPEN_N, OPEN_SIDE = 3.0, 12.0, 5.0    # 돌리는 힘(Nm), 미는 힘(N), 옆으로 밀린 거리(mm)
 OPEN_TRY = 3           # 열기를 다시 해 보는 것까지 합친 최대 횟수
 BACK_N, BACK_SIDE = 40.0, 15.0   # 제자리로 되돌리는 중에 이보다 커지면 바로 오류로 멈춤 (N, mm)
+GRIP_TRY = 3           # 뚜껑이 안 잡히면 벌렸다 다시 잡아 보는 최대 횟수
+HOLD_CHECK, HOLD_GAP = 2.0, 3.0  # 여는 동안 이 간격(s)마다 잘 잡고 있는지 봄. 폭이 잡았을 때와 이만큼(mm) 다르면 놓친 것
 OPEN_WIDTH = 110.0     # 잡기 전에 벌리는 폭 (110 = RG2 최대)
 TURN_VEL = 20          # 돌리는 속도 (deg/s)
 VIA_BACK, VIA_UP = 150.0, 50.0   # 뚜껑 위로 가기 전에 거치는 곳: 로봇 쪽으로 이만큼, 위로 이만큼 (mm)
@@ -444,39 +445,51 @@ def run(node, lid, auto, part, speed, go):
         print(f"   [{what}] 힘 {f[0]:+.1f} {f[1]:+.1f} {f[2]:+.1f} N, 토크 {f[3]:+.1f} {f[4]:+.1f} {f[5]:+.1f} Nm, "
               f"관절 {' '.join(f'{float(v):.1f}' for v in q)}", flush=True)
 
-    def grip_lid():
-        """닫혀 있는 뚜껑 잡기. 옆으로 무르게 해서, 한쪽 손가락이 먼저 닿으면 통을 미는 대신 팔이 따라감"""
-        show_force("잡기 전 빈손")
-        a = where()
-        with soft(GRIP_STIFF):
-            b = where()
-            if math.hypot(b[0] - a[0], b[1] - a[1]) > 3.0:
-                raise RuntimeError("잡기 전인데 팔이 옆으로 흐름: 툴 무게 설정 확인")
-            grip()
+    def slipped():
+        """잡은 뚜껑을 놓쳤는지"""
+        return real and (not rg.status() & rg.GRIPPED or abs(rg.width() - held[0]) > HOLD_GAP)
+
+    def grip_soft(a):
+        """순응제어 중에 닫혀 있는 뚜껑 잡기. 한쪽 손가락이 먼저 닿으면 통을 미는 대신 팔이 따라감. 안 잡히면 벌렸다 다시 잡음"""
+        b = where()
+        if math.hypot(b[0] - a[0], b[1] - a[1]) > 3.0:
+            raise RuntimeError("잡기 전인데 팔이 옆으로 흐름: 툴 무게 설정 확인")
+        for n in range(1, GRIP_TRY + 1):
+            ok = not real or rg.move(0.0, GRIP_FORCE)
+            if real:
+                held[0] = rg.width()
+                print(f"   {'잡음' if ok else '안 잡힘'}: 폭 {held[0]:.1f} mm", flush=True)
             time.sleep(0.5)
-            b = where()
-        c = where()
-        shift[0], shift[1] = c[0] - a[0], c[1] - a[1]
-        print(f"   뚜껑을 따라 옆으로 X {shift[0]:+.1f}, Y {shift[1]:+.1f} mm 움직임 "
-              f"(순응제어를 끄면서 {math.hypot(c[0] - b[0], c[1] - b[1]):.1f} mm)", flush=True)
+            if ok and not slipped():
+                break
+            if n == GRIP_TRY:
+                raise RuntimeError(f"{n}번 해도 뚜껑이 안 잡힘")
+            print(f"   벌렸다가 다시 잡음 ({n + 1}/{GRIP_TRY})", flush=True)
+            open_first()
+            time.sleep(0.5)
+        b = where()
+        shift[0], shift[1] = b[0] - a[0], b[1] - a[1]
+        print(f"   뚜껑을 따라 옆으로 X {shift[0]:+.1f}, Y {shift[1]:+.1f} mm 움직임", flush=True)
         if math.hypot(*shift) > SHIFT_MAX:
             raise RuntimeError("뚜껑이 너무 치우쳐 있음: 통 위치 확인")
+        return b
 
     def twist():
-        """순응제어로 왼쪽으로 돌려 열기. 잘 열릴 때보다 힘이 커지거나 옆으로 밀리면 어긋난 것이므로,
-        돌린 만큼 되돌려 제자리로 간 뒤, 놓았다가 다시 잡고 처음부터 돌림"""
+        """뚜껑을 잡고 왼쪽으로 돌려 열기. 순응제어는 잡기 전에 한 번만 켜서 다 열 때까지 그대로 둠. 잘 열릴 때보다 힘이 커지거나 옆으로 밀리면 어긋난 것이므로,
+        돌린 만큼 되돌려 제자리로 간 뒤, 놓았다가 다시 잡고 처음부터 돌림. 놓쳤을 때도 다시 잡음"""
         for n in range(1, OPEN_TRY + 1):
             why = open_once(n)
             if not why:
                 still_held()
                 return
             if n == OPEN_TRY:
-                raise RuntimeError(f"{n}번 해도 안 열림 ({why}): 통과 뚜껑이 똑바른지 확인 (뚜껑을 잡은 채임)")
-            regrip()
+                raise RuntimeError(f"{n}번 해도 안 열림 ({why}): 통과 뚜껑이 똑바른지 확인 (뚜껑을 잡은 채일 수 있음)")
+            go_back()
 
     def open_once(n):
         """한 번 열어 봄. 다 열면 None. 어긋나면 되돌려 놓고 그 이유를 돌려줌 (마지막 번에는 되돌리지 않음)"""
-        a, j0, rest = where(), j6(), []
+        j0, rest = j6(), []
+        lost, checked = [False], [0.0]
         top, over, count, why, path = [0.0, 0.0, 0.0], [0], [0], [None], []
 
         def read():
@@ -491,6 +504,11 @@ def run(node, lid, auto, part, speed, go):
             return mz, push, side
 
         def watch():
+            if time.monotonic() - checked[0] > HOLD_CHECK:
+                checked[0] = time.monotonic()
+                if slipped():
+                    lost[0], why[0] = True, "뚜껑을 놓침"
+                    return True
             mz, push, side = read()
             top[0], top[1], top[2] = max(top[0], mz), max(top[1], push), max(top[2], side or 0.0)
             over[0] = over[0] + 1 if mz > OPEN_NM or push > OPEN_N else 0     # 순간적으로 튀는 값은 무시
@@ -515,8 +533,12 @@ def run(node, lid, auto, part, speed, go):
                     print(f"      {deg:4.0f}도: {mz:.1f} Nm, {push:.0f} N, 위로 {up:+.1f} mm, 옆으로 {side:.1f} mm")
             path.clear()
 
+        show_force("잡기 전 빈손")
+        start = where()
         with soft(OPEN_STIFF):
+            a = grip_soft(start)
             rest[:] = rest_force()
+            checked[0] = time.monotonic()
             try:
                 turn(-TURN, watch, POLL, rise)
             finally:
@@ -524,7 +546,9 @@ def run(node, lid, auto, part, speed, go):
                 print(f"   왼쪽으로 {j0 - j6():.0f}도 돌림, 돌리는 힘 최대 {top[0]:.1f} Nm, 미는 힘 최대 {top[1]:.0f} N, "
                       f"위로 {b[2] - a[2]:.1f} mm, 옆으로 최대 {top[2]:.1f} mm", flush=True)
                 show()
-            if why[0] and n < OPEN_TRY:
+            if lost[0]:
+                print("   !! 뚜껑을 놓침: 처음부터 다시 잡음", flush=True)
+            elif why[0] and n < OPEN_TRY:
                 show_force("어긋나 멈춘 곳")
                 back = j0 - j6()
                 print(f"   !! 어긋남 ({why[0]}): {back:.0f}도 되돌려 제자리로 감", flush=True)
@@ -536,8 +560,8 @@ def run(node, lid, auto, part, speed, go):
                       f"옆으로 {math.hypot(b[0] - a[0], b[1] - a[1]):.1f} mm", flush=True)
         return why[0]
 
-    def regrip():
-        """뚜껑을 놓고 위로 빠졌다가, 처음 잡던 자리로 다시 내려가 잡음"""
+    def go_back():
+        """뚜껑을 놓고 위로 빠졌다가, 처음 잡던 자리로 다시 내려감"""
         open_first()
         now = where()
         line(now[:2] + [above_x[2]] + now[3:], SLOW)
@@ -546,7 +570,6 @@ def run(node, lid, auto, part, speed, go):
         if not auto:
             input("   통과 뚜껑이 똑바른지 확인  - Enter 를 누르면 다시 잡음 (Ctrl+C = 멈춤)")
         line(grip_x, SLOW)
-        grip_lid()
 
     def lift():
         # 반드시 지금(돌린 뒤) 자세 그대로 위로만. above_x 로 가면 손목이 되돌아가 뚜껑이 다시 잠길 수 있음
@@ -693,8 +716,7 @@ def run(node, lid, auto, part, speed, go):
         ("뚜껑에서 로봇 쪽으로 물러난 위쪽으로 이동", lambda: joint(via_j), START_J),
         ("뚜껑 위로 이동", lambda: line(above_x, FAST), via_j),
         (f"{above_x[2] - grip_x[2]:.0f} mm 내려가기", lambda: line(grip_x, SLOW), above_j),
-        ("뚜껑 잡기 (순응제어)", grip_lid, grip_j),
-        (f"왼쪽으로 {TURN:g}도 돌리기 (J6 {grip_j[5]:.0f} -> {turned_j[5]:.0f}, {rise:.1f} mm 같이 올라감)", twist, grip_j),
+        (f"순응제어로 뚜껑을 잡고 바로 왼쪽으로 {TURN:g}도 돌리기 (J6 {grip_j[5]:.0f} -> {turned_j[5]:.0f}, {rise:.1f} mm 같이 올라감)", twist, grip_j),
         ("뚜껑을 잡은 채 위로 올리기", lift, turned_j),
         ("뚜껑을 든 채 로봇 쪽으로 물러나기", lambda: carry(back_with_lid), spun(above_j)),
         ("뚜껑 놓을 자리 쪽으로 이동", lambda: carry(joint, place_via_j), spun(via_j)),
