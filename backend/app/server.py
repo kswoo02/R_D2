@@ -15,12 +15,18 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from collector import JointCollector
+from run_listener import RunListener, RunRecorder
 from sequence import AMOUNTS, MODES, REAGENTS, build_steps
 from robot import Aborted, DsrDriver, RobotError
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 # 화면 파일은 저장소 루트의 frontend/ (환경변수 LABPER_FRONTEND 로 바꿀 수 있다)
 GRID_JSON = os.path.abspath(os.path.join(HERE, "..", "..", "labter", "grid_coordinates.json"))   # 15cm 격자 좌표 (mm)
+# 상시 관절값(.jsonl) 저장 폴더 (LABPER_DATA). 상시 녹화는 LABPER_COLLECT=1 일 때만
+DATA_DIR = os.environ.get("LABPER_DATA") or os.path.abspath(os.path.join(HERE, "..", "data", "joint_states"))
+# 실행 구간 녹화는 보통 따로 도는 collector_main.py(pm2)가 맡는다. 서버 안에서 같이 돌리려면 LABPER_RECORD_RUNS=1 (둘을 같이 켜면 파일이 두 번 쌓임)
+RUNS_DIR = os.environ.get("LABPER_RUNS") or os.path.abspath(os.path.join(HERE, "..", "data", "runs"))
 FRONTEND = os.environ.get("LABPER_FRONTEND") or os.path.abspath(os.path.join(HERE, "..", "..", "frontend"))
 
 
@@ -58,6 +64,10 @@ class Labper:
     def joints(self):
         j = self.driver.joints() if self.driver and self.state != "connecting" else None
         return [round(v, 4) for v in j] if j else None
+
+    def collect_source(self):
+        """수집기가 10Hz 로 부른다. 로봇에 묻지 않고 이미 받아 둔 값과 현재 상태만 돌려준다."""
+        return self.joints(), {"state": self.state, "step": self.current, "done": self.done}
 
     def stream_joints(self):
         """실제 로봇 모드에서 관절값을 화면에 10Hz 로 흘려 보낸다."""
@@ -177,6 +187,18 @@ def make_app(labper):
         threading.Thread(target=labper.watch_connection, daemon=True).start()
         if labper.real:
             threading.Thread(target=labper.stream_joints, daemon=True).start()
+            if os.environ.get("LABPER_COLLECT", "0") == "1":          # 상시 녹화는 기본 꺼짐 (실행 구간만 녹화하는 쪽이 기본)
+                labper.collector = JointCollector(labper.collect_source, DATA_DIR)
+                labper.collector.start()
+        if os.environ.get("LABPER_RECORD_RUNS", "0") == "1":
+            labper.run_recorder = RunRecorder(RUNS_DIR)
+            labper.run_listener = RunListener(labper.run_recorder)
+            labper.run_listener.start()
+
+    @app.on_event("shutdown")
+    async def _stop():
+        if getattr(labper, "run_listener", None):
+            labper.run_listener.stop()
 
     @app.websocket("/ws")
     async def ws(websocket: WebSocket):
@@ -190,6 +212,11 @@ def make_app(labper):
             pass
         finally:
             labper.listeners.discard(websocket)
+
+    @app.get("/api/collector")
+    def collector_status():
+        rec = getattr(labper, "run_recorder", None)
+        return rec.status() if rec else {"recording": False, "error": "꺼짐"}
 
     @app.get("/api/grid")
     def grid():

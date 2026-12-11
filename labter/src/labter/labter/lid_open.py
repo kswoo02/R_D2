@@ -51,7 +51,7 @@ import DR_init
 
 # 로봇 설정(DR_init), 그리퍼, 정지 명령은 slot_move 것을 그대로 씀
 from labter.key_move import ELBOW_MAX, ELBOW_MIN, KeyMove, posx_to_tf
-from labter.run_log import Log
+from labter.run_log import Log, phase
 from labter.slot_move import GRIP_FORCE as BODY_FORCE
 from labter.slot_move import OPEN_FORCE, ROBOT_ID, START_J, TCP, TOOL, Gripper, stop_robot
 
@@ -858,7 +858,9 @@ def run(node, lid, auto, part, speed, go):
             input(f"[{i}/{len(steps)}] {name}  - Enter 를 누르면 진행")
         else:
             print(f"[{i}/{len(steps)}] {name}", flush=True)
+        phase(f"{i}/{len(steps)} {name}")      # 관절값 기록의 줄마다 붙음 (Enter 를 누른 뒤, 동작 직전)
         action()
+    phase("")
     holding = real and rg.status() & rg.GRIPPED
     if go == "place":
         print("완료: 뚜껑 놓는 곳 도착", flush=True)
