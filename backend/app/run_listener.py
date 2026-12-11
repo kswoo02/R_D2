@@ -17,7 +17,8 @@ DEFAULT_DOMAIN = 60
 
 
 class RunRecorder:
-    def __init__(self, out_dir, timeout_s=10.0, hz=10):
+    def __init__(self, out_dir, timeout_s=10.0, hz=10, on_closed=None):
+        self.on_closed = on_closed        # 파일이 닫히고 이름이 정해진 뒤 불림(경로). 업로드 연결용
         self.out_dir, self.timeout_s, self.period = out_dir, timeout_s, 1.0 / hz
         self.lock = threading.Lock()
         self._joints = None
@@ -81,7 +82,10 @@ class RunRecorder:
         if r["file"]:
             try:
                 r["file"].close()
-                os.rename(r["path"], r["path"][:-6] + f"_{result}.jsonl")
+                final = r["path"][:-6] + f"_{result}.jsonl"
+                os.rename(r["path"], final)
+                if self.on_closed:
+                    self.on_closed(final)
             except Exception as e:
                 self.error = f"파일 닫기 실패: {e}"
 

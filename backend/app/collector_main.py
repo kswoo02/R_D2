@@ -7,24 +7,46 @@
 웹 서버(server.py)와 따로 돈다: 서버가 꺼져 있어도 수집은 계속된다.
 """
 import os
+import queue
 import signal
 import threading
-import time
 
 from run_listener import RunListener, RunRecorder
+from uploader import Uploader, config_from_env
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 RUNS_DIR = os.environ.get("LABPER_RUNS") or os.path.abspath(os.path.join(HERE, "..", "data", "runs"))
 
 
+def upload_worker(up, q, stop):
+    """닫힌 파일을 MinIO 로 올린다 (수신 스레드를 막지 않게 따로). 못 올린 파일은 60초마다 다시 시도."""
+    while not stop.is_set():
+        try:
+            path = q.get(timeout=60)
+            if not up.upload(path):
+                print(f"[collector] {up.error} (나중에 다시 시도)", flush=True)
+            else:
+                print(f"[collector] MinIO 업로드: {os.path.basename(path)}", flush=True)
+        except queue.Empty:
+            n = up.retry_pending()
+            if n:
+                print(f"[collector] 밀린 업로드 {n}개 올림", flush=True)
+
+
 def main():
-    rec = RunRecorder(RUNS_DIR)
+    stop = threading.Event()
+    up = Uploader(RUNS_DIR, config_from_env())
+    q = queue.Queue()
+    rec = RunRecorder(RUNS_DIR, on_closed=q.put if up.enabled else None)
     listener = RunListener(rec)
     listener.start()
-    stop = threading.Event()
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: stop.set())
-    print(f"[collector] 시작: /labter/run 을 기다림, 저장 폴더 {RUNS_DIR}", flush=True)
+    print(f"[collector] 시작: /labter/run 을 기다림, 저장 폴더 {RUNS_DIR}, MinIO 업로드 {'켜짐' if up.enabled else '꺼짐(RD2_S3_* 없음)'}", flush=True)
+    if up.enabled:
+        threading.Thread(target=upload_worker, args=(up, q, stop), daemon=True).start()
+        for p in up.pending():            # 꺼져 있던 동안 못 올린 것
+            q.put(p)
     last = None
     while not stop.wait(10):
         s = rec.status()

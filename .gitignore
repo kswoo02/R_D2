@@ -27,3 +27,6 @@ commands.md
 
 # backend 가 수집한 관절값
 backend/data/
+
+# 접속 정보(MinIO 계정 등)는 올리지 않는다
+.env
