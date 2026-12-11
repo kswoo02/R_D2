@@ -28,6 +28,8 @@ from theme import (
 )
 from widgets import JointPanel, Led, TrendPlot, OFF
 
+BAND_GREEN, BAND_RED = "#4ADE80", "#FF6B6B"     # 짙은 회색 띠 위에서 읽히는 색
+
 from ros_worker import RosWorker as RobotWorker
 
 PAGE_ALARM = 3
@@ -150,6 +152,7 @@ class MainWindow(QMainWindow):
         lay.addLayout(left); lay.addStretch()
         self.lbl_rate = QLabel("-- Hz"); self.lbl_rate.setObjectName("clock")
         self.conn = QLabel("연결 끊김")
+        self._set_conn_style(False)
         self.clock = QLabel("--:--:--"); self.clock.setObjectName("clock")
         lay.addWidget(self.lbl_rate); lay.addSpacing(28); lay.addWidget(self.conn)
         lay.addSpacing(28); lay.addWidget(self.clock)
@@ -580,8 +583,13 @@ class MainWindow(QMainWindow):
             sig.connect(getattr(self.worker, slot))
         self.worker_thread.start()
 
+    def _set_conn_style(self, ok):
+        # 상단 띠 배경이 짙은 회색이라 대시보드보다 밝은 초록/빨강을 쓴다
+        self.conn.setStyleSheet(f"color: {BAND_GREEN if ok else BAND_RED}; font-weight: 700;")
+
     def _on_conn(self, ok):
         self.conn.setText("● 연결됨" if ok else "연결 끊김")
+        self._set_conn_style(ok)
 
     def _apply_state(self, key):
         """상태가 바뀔 때만 띠 색과 문구를 갈아 끼운다."""
@@ -600,7 +608,7 @@ class MainWindow(QMainWindow):
             self._last_seq = None
             for led, txt in ((self.led_ros, self.t_ros), (self.led_ctrl, self.t_ctrl), (self.led_grip, self.t_grip),
                              (self.led_estop, self.t_estop), (self.led_coll, self.t_coll)):
-                led.set_color(OFF); txt.setText("--")
+                led.set_color(OFF); txt.setText("--"); txt.setStyleSheet("")
         if prev is not None:
             level = "ERROR" if key in ALARM_STATES else ("WARN" if key == "PAUSED" else "INFO")
             self.add_log(level, f"상태: {name}")
@@ -609,6 +617,7 @@ class MainWindow(QMainWindow):
     def _set_led(self, led, txt, good, good_text, bad_text):
         led.set_color(GREEN if good else RED)
         txt.setText(good_text if good else bad_text)
+        txt.setStyleSheet(f"color: {GREEN if good else RED}; font-weight: 700;")
 
     def _on_data(self, d):
         now = time.monotonic()

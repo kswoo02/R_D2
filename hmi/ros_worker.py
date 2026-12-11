@@ -13,7 +13,7 @@
 화면에서 값을 받지 못하는 것(0 또는 None 으로 채운다):
     motor_temp  -> 0 (이 컨트롤러는 온도를 토픽으로 내보내지 않는다. 화면에 0°C 로 보인다)
     progress    -> None (이동 진행률 없음)
-    link.gripper -> False (그리퍼는 확인하지 않는다)
+    link.gripper -> gripper_joint_states 토픽이 1초 안에 들어오는지 (그리퍼 노드 동작 여부이며, 실제 그리퍼 하드웨어까지 확인하지는 않는다)
 """
 import math
 import os
@@ -59,6 +59,7 @@ class RosWorker(QObject):
         self._clients = {}
         self._q = [0.0] * 6
         self._q_stamp = 0.0
+        self._g_stamp = 0.0
         self._state = "NOT_READY"
         self._state_ok = False
         self._state_stamp = 0.0
@@ -119,6 +120,7 @@ class RosWorker(QObject):
             rclpy.init()
         self._node = rclpy.create_node("hmi_worker", namespace=ROBOT_ID)
         self._node.create_subscription(JointState, "joint_states", self._on_joint, 10)
+        self._node.create_subscription(JointState, "gripper_joint_states", self._on_gripper, 10)
         self._make_clients()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._poll)
@@ -167,6 +169,9 @@ class RosWorker(QObject):
         self._node = None
         if rclpy.ok():
             rclpy.shutdown()
+
+    def _on_gripper(self, msg):
+        self._g_stamp = time.monotonic()
 
     def _on_joint(self, msg):
         # joint_states 는 name 순서가 보장되지 않아 이름으로 정렬한다 (joint_1 ... joint_6)
@@ -437,7 +442,8 @@ class RosWorker(QObject):
         if not ctrl_ok:
             self._state_ok = False
             self._state = "NOT_READY"
-            if not self._ctrl_warned:
+            # 시작 직후에는 서비스를 찾는 데 잠깐 걸리므로, 3초 넘게 응답이 없을 때만 알린다
+            if not self._ctrl_warned and self._ctrl_lost is not None and now - self._ctrl_lost > 3.0:
                 self._ctrl_warned = True
                 self._log("WARN", "컨트롤러 서비스 응답이 없습니다. 관절 값만 표시하고 제어는 막습니다")
         else:
@@ -450,6 +456,6 @@ class RosWorker(QObject):
             "motor_temp": [0.0] * 6,
             "force": list(self._force), "collision": self._state == "SAFE_STOP",
             "progress": None,
-            "link": {"ros2": joints_ok, "controller": ctrl_ok, "gripper": False},
+            "link": {"ros2": joints_ok, "controller": ctrl_ok, "gripper": now - self._g_stamp < 1.0},
             "stamp": now, "seq": self._seq,
         })
