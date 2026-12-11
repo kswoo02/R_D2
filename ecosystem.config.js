@@ -16,7 +16,7 @@ module.exports = {
     kill_timeout: 10000,
     time: true,
   }, {
-    // 랩퍼 웹 서버: backend(FastAPI)가 frontend/ 화면까지 서빙한다 → http://127.0.0.1:8000
+    // 랩퍼 웹 서버: backend(FastAPI)가 frontend/ 화면까지 서빙한다 → http://<이 PC IP>:8000 (0.0.0.0 으로 열림)
     // 시작할 때 로봇에 연결을 시도한다(툴/TCP 설정, 수동→자동 모드 전환). 로봇이 꺼져 있으면 '연결 실패'로 대기하고 화면의 '다시 연결'로 재시도한다
     name: "rd2-backend",
     script: "backend/run_backend.sh",

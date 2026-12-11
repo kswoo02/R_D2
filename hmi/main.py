@@ -1,6 +1,6 @@
 """M0609 HMI (모니터링 + 동작 제어).
 
-메뉴: 대시보드 / 제어 / 모니터링 / 알람·로그 / 설정
+메뉴: 대시보드 / 제어 / 모니터링 / 분석(실행 기록·알람·로그) / 설정
 항상 보이는 것: 상태 띠(맨 위), 제어 바(비상정지 포함), 최근 로그(맨 아래)
 구조: View(이 파일) <-signal/slot-> 워커(QThread: ros_worker) <-> M0609
 """
@@ -15,13 +15,13 @@ from PyQt5.QtGui import QColor, QDoubleValidator
 from PyQt5.QtWidgets import (
     QApplication, QButtonGroup, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
-    QPushButton, QScrollArea, QSlider, QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QSlider, QStackedWidget, QTabWidget, QTextEdit, QVBoxLayout, QWidget,
 )
 
 from config import (
     FORCE_PLOT_MAX_N, JOG_REFRESH_MS, JOG_REQUIRES_MANUAL, JOG_SPEED_DEFAULT, JOG_SPEED_MAX,
     JOG_SPEED_MIN, JOINT_LIMITS, LATENCY_PLOT_MAX_MS, MOVE_REQUIRES_AUTO, MOVE_SPEED_DEFAULT,
-    MOVE_SPEED_MAX, MOVE_SPEED_MIN, RELOCK_S, RX_TIMEOUT,
+    MOVE_SPEED_MAX, MOVE_SPEED_MIN, RELOCK_S, RX_TIMEOUT, SOURCES,
 )
 from theme import (
     ALARM_STATES, GREEN, INK, MUTED, RED, STATE_HINT, STYLE, band_qss, state_style,
@@ -32,8 +32,10 @@ BAND_GREEN, BAND_RED = "#4CC9F0", "#FF7A7A"     # 짙은 회색 띠 위에서 �
 
 from ros_worker import RosWorker as RobotWorker
 from gripper import GripperReader
+from runs_page import RunsPage
 
-PAGE_ALARM = 3
+PAGE_ANALYSIS = 3          # 분석 화면(실행 기록 + 알람·로그). 알람이 쌓이면 이 메뉴에 빨간 숫자가 붙는다
+TAB_RUNS, TAB_LOG = 0, 1
 FILTERS = ["전체", "명령 이력", "INFO", "WARN", "ERROR"]
 LOG_COLOR = {"INFO": INK, "WARN": "#8A5A00", "ERROR": RED}
 
@@ -144,12 +146,12 @@ class MainWindow(QMainWindow):
 
         body = QHBoxLayout(); body.setContentsMargins(0, 16, 18, 14); body.setSpacing(16)
         self.menu = QListWidget(); self.menu.setObjectName("nav")
-        self.menu.addItems(["대시보드", "제어", "모니터링", "알람·로그", "설정"])
+        self.menu.addItems(["대시보드", "제어", "모니터링", "분석", "설정"])
         self.menu.currentRowChanged.connect(self._on_page)
         body.addWidget(self.menu)
         self.pages = QStackedWidget()
         for page in (self._dashboard_page(), self._control_page(), self._monitor_page(),
-                     self._log_page(), self._settings_page()):
+                     self._analysis_page(), self._settings_page()):
             self.pages.addWidget(page)
         body.addWidget(self.pages, 1)
         root.addLayout(body, 1)
@@ -360,6 +362,40 @@ class MainWindow(QMainWindow):
         return g
 
     # ---------- 모니터링 ----------
+    def _flow_panel(self):
+        """어떤 토픽·서비스에서 데이터를 받아 어디에 쓰는지 보여 주는 표."""
+        f, fl = paper(QGridLayout, margins=(20, 10, 20, 10))
+        fl.setHorizontalSpacing(14); fl.setVerticalSpacing(0)
+        for c, t in enumerate(("", "수신 대상", "종류", "주기", "마지막 수신", "시간 초과", "화면에서 쓰는 곳")):
+            fl.addWidget(label(t, "cap"), 0, c)
+        self.flow_rows = {}
+        for i, (key, kind, name, use) in enumerate(SOURCES, start=1):
+            led = Led()
+            hz, age, fail = label("--", "value"), label("--", "value"), label("--", "value")
+            for w in (hz, age, fail):
+                w.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+            fl.addWidget(led, i, 0)
+            fl.addWidget(label(name, "cap"), i, 1); fl.addWidget(label(kind, "cap"), i, 2)
+            fl.addWidget(hz, i, 3); fl.addWidget(age, i, 4); fl.addWidget(fail, i, 5)
+            fl.addWidget(label(use, "cap"), i, 6)
+            fl.setRowMinimumHeight(i, 26)
+            self.flow_rows[key] = (led, hz, age, fail)
+        self._grip_flow = {"n": 0, "fail": 0, "last": None, "t0": time.monotonic()}
+        fl.setColumnStretch(6, 1)
+        return f
+
+    def _update_flow(self, sources):
+        for s in sources or []:
+            row = self.flow_rows.get(s["key"])
+            if row is None:
+                continue
+            led, hz, age, fail = row
+            a = s["age"]
+            led.set_color(GREEN if a is not None and a < 5.0 else RED)
+            hz.setText("--" if s["hz"] is None else f"{s['hz']:.1f} Hz")
+            age.setText("없음" if a is None else f"{a:.1f}초 전")
+            fail.setText(str(s["fail"]) if s["fail"] else "0")
+
     def _monitor_page(self):
         page = QWidget(); lay = QHBoxLayout(page); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(16)
         g = QGridLayout(); g.setSpacing(16)
@@ -367,7 +403,10 @@ class MainWindow(QMainWindow):
         self.plot_force = TrendPlot("TCP 외력", "N", ymin=0, ymax=FORCE_PLOT_MAX_N)
         self.plot_lat = TrendPlot("통신 지연", "ms", ymin=0, ymax=LATENCY_PLOT_MAX_MS)
         g.addWidget(self.plot_speed, 0, 0); g.addWidget(self.plot_force, 0, 1)
-        g.addWidget(self.plot_lat, 1, 0, 1, 2)
+        self.plot_ext = TrendPlot("관절 외부 토크", "Nm", names=[f"J{i + 1}" for i in range(6)])
+        g.addWidget(self.plot_lat, 1, 0); g.addWidget(self.plot_ext, 1, 1)
+        g.addWidget(self._flow_panel(), 2, 0, 1, 2)
+        g.setRowStretch(0, 1); g.setRowStretch(1, 1)
         lay.addLayout(g, 1)
 
         f, sg = paper(QGridLayout, margins=(20, 12, 20, 12)); f.setFixedWidth(290)
@@ -417,6 +456,22 @@ class MainWindow(QMainWindow):
         return page
 
     # ---------- 알람·로그 ----------
+    # ---------- 분석: 과거 데이터(실행 기록)와 알람·로그를 한 화면 안의 탭으로 ----------
+    def _analysis_page(self):
+        self.analysis_tabs = QTabWidget()
+        self.analysis_tabs.addTab(RunsPage(), "실행 기록")
+        self.analysis_tabs.addTab(self._log_page(), "알람·로그")
+        self.analysis_tabs.currentChanged.connect(self._on_analysis_tab)
+        return self.analysis_tabs
+
+    def _alarm_visible(self):
+        return self.menu.currentRow() == PAGE_ANALYSIS and self.analysis_tabs.currentIndex() == TAB_LOG
+
+    def _on_analysis_tab(self, _):
+        if self._alarm_visible():
+            self._alarm_unseen = 0
+            self._update_nav_badge()
+
     def _log_page(self):
         f, lay = paper(margins=(24, 18, 24, 18), spacing=10)
         top = QHBoxLayout()
@@ -619,7 +674,7 @@ class MainWindow(QMainWindow):
         self.log_mini.appendPlainText(f"{ts}  {lvl}{tag}{msg}")
         if self._matches(level, kind):
             self.log_view.append(self._html(ts, level, kind, msg))
-        if level == "ERROR" and self.menu.currentRow() != PAGE_ALARM:
+        if level == "ERROR" and not self._alarm_visible():
             self._alarm_unseen += 1
             self._update_nav_badge()
 
@@ -641,14 +696,14 @@ class MainWindow(QMainWindow):
 
     def _on_page(self, row):
         self.pages.setCurrentIndex(row)
-        if row == PAGE_ALARM:
+        if self._alarm_visible():
             self._alarm_unseen = 0
             self._update_nav_badge()
 
     def _update_nav_badge(self):
-        item = self.menu.item(PAGE_ALARM)
+        item = self.menu.item(PAGE_ANALYSIS)
         n = self._alarm_unseen
-        item.setText(f"알람·로그  ({n})" if n else "알람·로그")
+        item.setText(f"분석  ({n})" if n else "분석")
         item.setForeground(QColor(RED) if n else QColor(MUTED))
 
     # ================= 워커 =================
@@ -682,6 +737,14 @@ class MainWindow(QMainWindow):
 
     def _on_gripper(self, r):
         ok, gripped = r["ok"], r["gripped"]
+        gf, now = self._grip_flow, time.monotonic()
+        if ok:
+            gf["n"] += 1; gf["last"] = now
+        else:
+            gf["fail"] += 1
+        self._update_flow([{"key": "gripper_modbus", "n": gf["n"], "fail": gf["fail"],
+                            "hz": gf["n"] / max(now - gf["t0"], 1.0),
+                            "age": None if gf["last"] is None else now - gf["last"]}])
         self._set_led(self.led_grip, self.t_grip, ok, "연결됨", "끊김")
         if ok:
             self.lbl_gw.setText(f"{r['width']:.1f} mm")
@@ -788,6 +851,8 @@ class MainWindow(QMainWindow):
         hz_txt = "-- Hz" if hz is None else f"{hz:.0f} Hz"
         self.lbl_rate.setText(hz_txt); self.t_hz.setText(hz_txt)
 
+        self._update_flow(d.get("sources"))
+
         # 안전
         self._set_led(self.led_estop, self.t_estop, key != "EMERGENCY_STOP", "정상", "발동")
         self._set_led(self.led_coll, self.t_coll, not coll, "정상", "감지")
@@ -795,6 +860,9 @@ class MainWindow(QMainWindow):
         # 그래프: 값이 있을 때만 그린다
         if d["force"] is not None:
             self.plot_force.push((sum(v * v for v in d["force"])) ** 0.5)
+        if d.get("ext_torque") is not None:
+            for i, v in enumerate(d["ext_torque"]):
+                self.plot_ext.push(v, i)
         if d["tcp_speed"] is not None:
             self.plot_speed.push(d["tcp_speed"])
         if lat is not None:

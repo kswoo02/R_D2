@@ -99,19 +99,55 @@ class JointPanel(QWidget):
             p.drawText(QRectF(x1 - 40, ty, 60, 14), Qt.AlignRight, f"+{lim}")
 
 
-class TrendPlot(QWidget):
-    """실시간 선 그래프. 눈금과 축이 있는 평면형이고, 최근 30초(0.2초 x 150개)를 보여 준다."""
+class TimeSeriesPlot(QWidget):
+    """시간축 선 그래프 하나로 실시간과 과거 기록을 모두 그린다. 눈금과 축이 있는 평면형.
 
-    def __init__(self, title, unit="", maxlen=150, ymin=0.0, ymax=1.0, decimals=1):
+    실시간: push(값, 계열=0) 로 쌓는다. 가로는 최근 maxlen 개(0.2초 x 150 = 30초), "30초 전 ~ 지금".
+    과거:   set_series(시각들, 계열들, 이름들, 표식들) 로 한 번에 넣는다. 가로는 시작부터 걸린 시간(초).
+            표식 = [(시각, 글자)] 는 단계·알람이 바뀐 곳에 점선과 글자를 그린다.
+    ymin/ymax 를 주면 세로 범위를 고정하고, None 이면 데이터에 맞춰 자동으로 잡는다.
+    """
+    COLORS = [INK, "#D63A3F", "#0B8A5F", "#E08A00", "#7A3FD1", "#1F56E0"]
+
+    def __init__(self, title="", unit="", maxlen=150, ymin=None, ymax=None, decimals=1, names=(), empty_text=""):
         super().__init__()
         self.title, self.unit, self.ymin, self.ymax = title, unit, ymin, ymax
-        self.decimals = decimals
-        self.data = deque(maxlen=maxlen)
+        self.decimals, self.maxlen, self.names, self.empty_text = decimals, maxlen, list(names), empty_text
+        self.live = [deque(maxlen=maxlen)]
+        self.t, self.series, self.markers, self.static = [], [], [], False
         self.setMinimumHeight(150)
 
-    def push(self, v):
-        self.data.append(v)
+    # ---- 넣기 ----
+    def push(self, v, series=0):
+        self.static = False
+        while len(self.live) <= series:
+            self.live.append(deque(maxlen=self.maxlen))
+        self.live[series].append(v)
         self.update()
+
+    def set_series(self, t, series, names=(), markers=()):
+        self.static = True
+        self.t, self.series, self.names, self.markers = list(t), [list(s) for s in series], list(names), list(markers)
+        self.update()
+
+    def clear(self):
+        self.live = [deque(maxlen=self.maxlen)]
+        self.t, self.series, self.markers, self.static = [], [], [], False
+        self.update()
+
+    # ---- 그리기 ----
+    def _data(self):
+        return self.series if self.static else [list(d) for d in self.live]
+
+    def _range(self, data):
+        if self.ymin is not None and self.ymax is not None:
+            return self.ymin, self.ymax
+        vals = [v for s in data for v in s]
+        if not vals:
+            return 0.0, 1.0
+        lo, hi = min(vals), max(vals)
+        pad = max((hi - lo) * 0.08, 1.0)
+        return (lo - pad if self.ymin is None else self.ymin), (hi + pad if self.ymax is None else self.ymax)
 
     def paintEvent(self, event):
         p = QPainter(self)
@@ -120,46 +156,77 @@ class TrendPlot(QWidget):
         p.setPen(QPen(QColor(RULE), 1)); p.setBrush(QColor(PAPER))
         p.drawRoundedRect(QRectF(0.5, 0.5, w - 1, h - 1), 3, 3)
 
+        data = self._data()
+        n = max((len(s) for s in data), default=0)
+        if n < 2 and self.static:
+            p.setPen(QColor(MUTED)); p.setFont(QFont("Noto Sans CJK KR", 12))
+            p.drawText(QRectF(0, 0, w, h), Qt.AlignCenter, self.empty_text)
+            return
+
         f = QFont("Noto Sans CJK KR", 11); f.setBold(True)
         p.setFont(f); p.setPen(QColor(INK))
         p.drawText(18, 30, self.title)
-        if self.data:
+        title_w = p.fontMetrics().horizontalAdvance(self.title) if self.title else 0
+        if len(data) == 1 and data[0] and not self.static:        # 실시간 한 줄: 지금 값을 크게
             fv = QFont("DejaVu Sans Mono", 15); fv.setBold(True)
             p.setFont(fv)
-            p.drawText(QRectF(0, 10, w - 20, 28), Qt.AlignRight | Qt.AlignVCenter,
-                       f"{self.data[-1]:.{self.decimals}f} {self.unit}")
+            p.drawText(QRectF(0, 10, w - 20, 28), Qt.AlignRight | Qt.AlignVCenter, f"{data[0][-1]:.{self.decimals}f} {self.unit}")
+        if len(self.names) > 1:                                     # 여러 줄: 범례
+            p.setFont(QFont("Noto Sans CJK KR", 9, QFont.Bold))
+            x = 18 + title_w + (20 if title_w else 0)
+            for i, nm in enumerate(self.names):
+                c = self.COLORS[i % len(self.COLORS)]
+                p.setPen(QPen(QColor(c), 3)); p.drawLine(QPointF(x, 25), QPointF(x + 16, 25))
+                p.setPen(QColor(INK)); p.drawText(QPointF(x + 21, 29), nm)
+                x += 64
 
         left, right, top, bot = 58, w - 20, 50, h - 30
+        ymin, ymax = self._range(data)
+        span = (ymax - ymin) or 1
         p.setFont(QFont("DejaVu Sans Mono", 8))
-        span = (self.ymax - self.ymin) or 1
         for i in range(5):
             frac = i / 4
             y = bot - (bot - top) * frac
-            p.setPen(QPen(QColor("#DCE4F4"), 1))
-            p.drawLine(QPointF(left, y), QPointF(right, y))
+            p.setPen(QPen(QColor("#DCE4F4"), 1)); p.drawLine(QPointF(left, y), QPointF(right, y))
             p.setPen(QColor(MUTED))
-            p.drawText(QRectF(4, y - 8, left - 12, 16), Qt.AlignRight | Qt.AlignVCenter,
-                       f"{self.ymin + span * frac:g}")
+            p.drawText(QRectF(4, y - 8, left - 12, 16), Qt.AlignRight | Qt.AlignVCenter, f"{ymin + span * frac:g}" if self.ymin is not None else f"{ymin + span * frac:.0f}")
         p.setPen(QPen(QColor(INK), 1))
-        p.drawLine(QPointF(left, top), QPointF(left, bot))
-        p.drawLine(QPointF(left, bot), QPointF(right, bot))
-        p.setPen(QColor(MUTED))
-        p.drawText(QRectF(left, bot + 5, 80, 16), Qt.AlignLeft | Qt.AlignVCenter, "30초 전")
-        p.drawText(QRectF(right - 80, bot + 5, 80, 16), Qt.AlignRight | Qt.AlignVCenter, "지금")
+        p.drawLine(QPointF(left, top), QPointF(left, bot)); p.drawLine(QPointF(left, bot), QPointF(right, bot))
 
-        if len(self.data) < 2:
-            return
-        n = len(self.data)
-        step = (right - left) / (self.data.maxlen - 1)
-        x0 = right - (n - 1) * step
-        pts = [QPointF(x0 + i * step,
-                       bot - (min(max(v, self.ymin), self.ymax) - self.ymin) / span * (bot - top))
-               for i, v in enumerate(self.data)]
-        path = QPainterPath(pts[0])
-        for pt in pts[1:]:
-            path.lineTo(pt)
-        p.setPen(QPen(QColor(INK), 1.8, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
-        p.setBrush(Qt.NoBrush)
-        p.drawPath(path)
-        p.setPen(Qt.NoPen); p.setBrush(QColor(INK))
-        p.drawRect(QRectF(pts[-1].x() - 3.5, pts[-1].y() - 3.5, 7, 7))
+        if self.static:
+            t0 = self.t[0]; span_t = max(self.t[-1] - t0, 1e-6)
+            X = lambda t: left + (t - t0) / span_t * (right - left)
+            p.setPen(QColor(MUTED))
+            for i in range(5):
+                tt = span_t * i / 4
+                p.drawText(QRectF(X(t0 + tt) - 30, bot + 6, 60, 16), Qt.AlignCenter, f"{tt:.1f}s")
+            p.setFont(QFont("Noto Sans CJK KR", 8))
+            for mt, text in self.markers:
+                x = X(mt)
+                p.setPen(QPen(QColor("#9AA8C8"), 1, Qt.DashLine)); p.drawLine(QPointF(x, top), QPointF(x, bot))
+                p.setPen(QColor(MUTED)); p.drawText(QPointF(x + 3, top + 10), text)
+            xs = lambda s: [QPointF(X(t), bot - (min(max(v, ymin), ymax) - ymin) / span * (bot - top)) for t, v in zip(self.t, s)]
+        else:
+            p.setPen(QColor(MUTED))
+            p.drawText(QRectF(left, bot + 5, 80, 16), Qt.AlignLeft | Qt.AlignVCenter, "30초 전")
+            p.drawText(QRectF(right - 80, bot + 5, 80, 16), Qt.AlignRight | Qt.AlignVCenter, "지금")
+            step = (right - left) / (self.maxlen - 1)
+            def xs(s):
+                x0 = right - (len(s) - 1) * step
+                return [QPointF(x0 + i * step, bot - (min(max(v, ymin), ymax) - ymin) / span * (bot - top)) for i, v in enumerate(s)]
+
+        for i, s in enumerate(data):
+            if len(s) < 2:
+                continue
+            pts = xs(s)
+            path = QPainterPath(pts[0])
+            for pt in pts[1:]:
+                path.lineTo(pt)
+            c = QColor(self.COLORS[i % len(self.COLORS)])
+            p.setPen(QPen(c, 1.8 if len(data) == 1 else 1.6, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin)); p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+            if not self.static and len(data) == 1:
+                p.setPen(Qt.NoPen); p.setBrush(c); p.drawRect(QRectF(pts[-1].x() - 3.5, pts[-1].y() - 3.5, 7, 7))
+
+
+TrendPlot = TimeSeriesPlot      # 예전 이름(실시간 그래프). main.py 는 그대로 쓴다

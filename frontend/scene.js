@@ -7,6 +7,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 
 const COLORS = { cuso4: "#2563eb", methyl: "#f0641e" };
+const ROBOT_COLOR = "#f1f4f6";                          // 팔 링크와 그리퍼를 한 색으로 통일 (dae 파일 색은 링크마다 달랐다)
 const NAMES = { cuso4: "황산구리", methyl: "메틸오렌지" };
 const POUR_DEG = { "적게": 55, "보통": 75, "많이": 95 };
 const POUR_LEVEL = { "적게": 0.016, "보통": 0.030, "많이": 0.046 };
@@ -48,6 +49,18 @@ const JOINTS = [
 // 조명 없는 단색 재질. 입체감은 윤곽선과 격자로 준다.
 const flat = (o) => new THREE.MeshBasicMaterial({ color: o.color, transparent: !!o.transparent, opacity: o.opacity ?? 1, side: o.side });
 const EDGE = "#26373f";
+// 로봇 전용 윤곽선: 조명을 없앤 단색 면에서 링크 모양이 보이도록 꺾이는 모서리에 어두운 선을 긋는다
+// 로봇 재질 하나를 모든 부품이 공유한다 (아래 matcap 설명 참고)
+const ROBOT_MAT = (() => {
+  // matcap: 음영이 "보는 방향" 기준으로만 정해져 조명이 없어도 둥근 입체감이 있고, 부품마다 색이 달라지지 않는다
+  const cv = document.createElement("canvas"); cv.width = cv.height = 128; const g = cv.getContext("2d");
+  const gr = g.createRadialGradient(46, 40, 6, 64, 64, 66); gr.addColorStop(0, "#ffffff"); gr.addColorStop(0.55, "#d9dde0"); gr.addColorStop(1, "#8f979d");
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+  return new THREE.MeshMatcapMaterial({ color: ROBOT_COLOR, matcap: t, side: THREE.DoubleSide });
+})();
+const ROBOT_EDGE = new THREE.LineBasicMaterial({ color: "#3b4a54" });
+function robotEdge(mesh, deg = 28) { mesh.add(new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, deg), ROBOT_EDGE)); }
 function edge() { /* 사실적인 표현: 만화 같은 윤곽선은 그리지 않는다 */ }
 const V = (x, y, z) => new THREE.Vector3(x, y, z);
 const cylZ = (rt, rb, h, seg = 48, open = false) => new THREE.CylinderGeometry(rt, rb, h, seg, 1, open).rotateX(Math.PI / 2);
@@ -61,7 +74,8 @@ export function createBench(host) {
   const renderer = new THREE.WebGLRenderer({ antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
-  renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.enabled = false;   // 그림자는 쓰지 않는다
+   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   canvasBox.append(renderer.domElement);
 
   const scene = new THREE.Scene();
@@ -69,10 +83,7 @@ export function createBench(host) {
   scene.fog = new THREE.Fog("#d6e0e8", 2.6, 5.2);            // 바닥이 멀어지면 배경색으로 녹아 가장자리 선이 안 보인다
   // 로봇 몸체만 조명을 받는다(나머지는 단색). 관절 경계와 둥근 면이 구분되게 한다.
   // 반구 조명의 "하늘" 방향은 기본이 +Y 다. 이 장면은 Z 가 위라서 +Z 로 맞춘다 (안 맞추면 옆/아래면이 엉뚱하게 칠해진다)
-  const sky = new THREE.HemisphereLight("#ffffff", "#8fa0c8", 0.9); sky.position.set(0, 0, 1); scene.add(sky);
-  const sun = new THREE.DirectionalLight("#ffffff", 2.2); sun.position.set(1.2, -1.0, 2.2); scene.add(sun);
-  sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -0.0003; sun.shadow.normalBias = 0.01; sun.shadow.radius = 4;
-  Object.assign(sun.shadow.camera, { left: -1.4, right: 1.4, top: 1.4, bottom: -1.4, near: 0.3, far: 7 }); sun.shadow.camera.updateProjectionMatrix();
+  // 조명은 쓰지 않는다. 모든 재질이 자기 색 그대로 보인다 (로봇은 matcap, 나머지는 아래에서 단색으로 바꾼다)
   const pmrem = new THREE.PMREMGenerator(renderer);       // 유리와 로봇 표면에 비치는 부드러운 실내 반사광
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture; scene.environmentIntensity = 0;
   const camera = new THREE.PerspectiveCamera(34, 2, 0.05, 20);
@@ -170,6 +181,15 @@ export function createBench(host) {
     rack.position.set(-0.6, 0.89, 0); rack.rotation.z = 0.08; scene.add(rack);
   }
 
+  // 전자 저울: 로봇 왼쪽 옆 (팔과 같은 색 몸체, 은색 접시, 어두운 표시창)
+  { const sc = new THREE.Group();
+    const bodyM = ROBOT_MAT;
+    const base = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.26, 0.04), bodyM); base.position.z = 0.02;
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.03, 0.004), new THREE.MeshBasicMaterial({ color: "#2a3238" })); panel.position.set(0, -0.105, 0.042);
+    const digits = new THREE.Mesh(new THREE.PlaneGeometry(0.1, 0.015), new THREE.MeshBasicMaterial({ color: "#7ee0a8" })); digits.position.set(0, -0.105, 0.0442);
+    const pan = new THREE.Mesh(cylZ(0.08, 0.08, 0.006, 48), new THREE.MeshStandardMaterial({ color: "#c3cbd2", roughness: 0.3, metalness: 0.7 })); pan.position.set(0, 0.03, 0.043);
+    [base, pan].forEach((m) => { m.castShadow = true; });
+    sc.add(base, panel, digits, pan); sc.position.set(-0.3, 0.0, 0); sc.rotation.z = 0; scene.add(sc); }
 
   // 격자 칸 표시: 요청한 세 칸(0,0 / 0,2 / 1,3)만 바닥에 원으로 그린다
   for (const [pos, color] of [[SLOT.cuso4, "#6f86b8"], [SLOT.methyl, "#6f86b8"], [ANSWER, "#4cc9f0"]]) {
@@ -193,7 +213,6 @@ export function createBench(host) {
   const rot = [], statics = [];
   let parent = root;
   const loader = new ColladaLoader();
-  const bodyMat = flat({ color: "#f7f9fa" });
   function addMesh(group, file) {
     loader.load(`robot/m0609/MF0609_${file}.dae`, (dae) => {
       // ColladaLoader 는 Z_UP 파일을 Y_UP 으로 보이게 X축 -90도 돌려 놓는다. 이 장면은 Z 가 위라서 그 회전을 되돌린다.
@@ -202,9 +221,8 @@ export function createBench(host) {
       dae.scene.scale.setScalar(0.001);
       dae.scene.traverse((o) => {
         if (!o.isMesh) return;
-        const col = o.material.color ? o.material.color.clone() : new THREE.Color("#f1f3f2");
-        o.material = new THREE.MeshStandardMaterial({ color: col, roughness: 0.85, metalness: 0, side: THREE.DoubleSide }); o.castShadow = true;
-        edge(o, 28);
+        o.material = ROBOT_MAT; o.castShadow = true;
+        robotEdge(o, 28);
               });
       group.add(dae.scene);
     });
@@ -222,8 +240,8 @@ export function createBench(host) {
 
   // RG2 풍의 그리퍼 + TCP
   const tool = new THREE.Group(); tool.position.z = TOOL_LEN; rot[5].add(tool);
-  const shade = (c) => new THREE.MeshStandardMaterial({ color: c, roughness: 0.5, metalness: 0.15 });
-  const dark = shade("#46535b"), grey = shade("#c9d2d7");
+  const shade = () => ROBOT_MAT;
+  const dark = shade(), grey = dark;   // 그리퍼도 팔과 같은 색
   const BODY_TOP = 0.0875;                              // 몸체 아래면. 손가락은 여기서 TCP 까지 이어진다
   const mount = new THREE.Mesh(cylZ(0.038, 0.038, 0.022), grey); mount.position.z = 0.011;
   const neck = new THREE.Mesh(cylZ(0.03, 0.03, 0.01), dark); neck.position.z = 0.027;
@@ -235,7 +253,7 @@ export function createBench(host) {
     fingers.push(new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.03, FING_H), grey));
     arms.push(new THREE.Mesh(new THREE.BoxGeometry(1, 0.03, 0.016), grey));
   }
-  [mount, neck, body, ...fingers, ...arms].forEach((m) => edge(m, 30));
+  [mount, neck, body, ...fingers, ...arms].forEach((m) => robotEdge(m, 30));
   [mount, neck, body, ...fingers, ...arms].forEach((m) => { m.castShadow = true; });
   rot[5].add(mount, neck, body, ...fingers, ...arms);
   let fingerX = 0.05, fingerTarget = 0.05;
@@ -286,6 +304,12 @@ export function createBench(host) {
   const stream = new THREE.Mesh(cylZ(0.004, 0.004, 1, 12), flat({ color: "#fff", transparent: true, opacity: 0.9 }));
   stream.visible = false; stream.userData.noEdge = true; scene.add(stream);
 
+  // 조명이 없으므로 빛이 필요한 재질(Standard/Physical)은 같은 색의 단색 재질로 바꾼다. 로봇(matcap)과 이미 단색인 것은 그대로 둔다.
+  scene.traverse((o) => {
+    if (!o.isMesh || !o.material || !(o.material.isMeshStandardMaterial)) return;
+    const m = o.material;
+    o.material = new THREE.MeshBasicMaterial({ color: m.color, transparent: m.transparent, opacity: m.opacity, side: m.side, depthWrite: m.depthWrite });
+  });
   const NO_EDGE = ["RingGeometry", "PlaneGeometry", "TorusGeometry"];
   scene.traverse((o) => { if (o.isMesh && !o.userData.noEdge && !NO_EDGE.includes(o.geometry.type)) edge(o); });
 

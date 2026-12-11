@@ -118,4 +118,9 @@ QComboBox QAbstractItemView {{ background: {PAPER}; border: 1px solid {RULE}; se
 
 QPlainTextEdit, QTextEdit {{ background: {PAPER}; border: 1px solid {RULE}; border-radius: 3px; padding: 4px 8px;
                   font-family: "DejaVu Sans Mono"; font-size: 12px; color: #0A1A44; }}
+
+QTabWidget::pane {{ border: none; background: transparent; top: -1px; }}
+QTabBar::tab {{ background: transparent; color: {MUTED}; padding: 10px 22px; margin-right: 4px; border: none; border-bottom: 3px solid transparent; font-size: 15px; }}
+QTabBar::tab:hover {{ color: {INK}; }}
+QTabBar::tab:selected {{ color: {INK}; font-weight: 700; border-bottom: 3px solid {NAVY2}; }}
 """

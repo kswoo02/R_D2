@@ -7,4 +7,4 @@ source /opt/ros/jazzy/setup.bash
 [ -f .envrc ] && { source ./.envrc >/dev/null 2>&1 || true; }
 unset ROS_SUPER_CLIENT                      # 이 모드에서는 서비스를 호출해도 응답을 못 받는다 (조회용 CLI 전용)
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-60}" PYTHONUNBUFFERED=1
-exec python3 backend/app/server.py "$@"
+exec python3 backend/app/server.py --host "${LABPER_HOST:-0.0.0.0}" "$@"   # 같은 네트워크의 다른 컴퓨터도 접속. 이 PC 만 쓰려면 LABPER_HOST=127.0.0.1
