@@ -11,3 +11,6 @@ ws_cobot1/log/
 labter/build/
 labter/install/
 labter/log/
+
+# PDF 자료는 저장소에 올리지 않는다
+*.pdf
