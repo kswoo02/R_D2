@@ -14,3 +14,9 @@ labter/log/
 
 # PDF 자료는 저장소에 올리지 않는다
 *.pdf
+
+# direnv 환경 설정은 올리지 않는다
+.envrc
+
+# 개인 디버그 기록
+choongman/

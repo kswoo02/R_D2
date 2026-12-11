@@ -2,14 +2,15 @@
 
 메뉴: 대시보드 / 제어 / 모니터링 / 알람·로그 / 설정
 항상 보이는 것: 상태 띠(맨 위), 제어 바(비상정지 포함), 최근 로그(맨 아래)
-구조: View(이 파일) <-signal/slot-> RobotWorker(QThread) <-> M0609
+구조: View(이 파일) <-signal/slot-> 워커(QThread: ros_worker) <-> M0609
 """
 import html
+import signal
 import sys
 import time
 from datetime import datetime
 
-from PyQt5.QtCore import Qt, QThread, QTimer, pyqtSignal
+from PyQt5.QtCore import QMetaObject, Qt, QThread, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QDoubleValidator
 from PyQt5.QtWidgets import (
     QApplication, QButtonGroup, QComboBox, QFrame, QGridLayout, QHBoxLayout, QLabel,
@@ -26,7 +27,8 @@ from theme import (
     ALARM_STATES, GREEN, INK, MUTED, RED, STATE_HINT, STYLE, band_qss, state_style,
 )
 from widgets import JointPanel, Led, TrendPlot, OFF
-from worker import RobotWorker
+
+from ros_worker import RosWorker as RobotWorker
 
 PAGE_ALARM = 3
 FILTERS = ["전체", "명령 이력", "INFO", "WARN", "ERROR"]
@@ -84,7 +86,6 @@ class MainWindow(QMainWindow):
     req_jog_stop = pyqtSignal()
     req_move_joint = pyqtSignal(list, int)
     req_move_linear = pyqtSignal(float, float, float, int)
-    req_sim_collision = pyqtSignal()
 
     def __init__(self):
         super().__init__()
@@ -374,13 +375,6 @@ class MainWindow(QMainWindow):
         f, lay = paper(margins=(28, 24, 28, 24), spacing=8)
         lay.addWidget(label("설정 항목이 없습니다", "pageTitle"))
         lay.addWidget(label("ROS2 토픽 이름과 경고 기준값은 실제 로봇을 연결한 뒤 여기서 정합니다.", "pageHint", wrap=True))
-        if getattr(RobotWorker, "IS_SIM", False):
-            lay.addSpacing(18); lay.addWidget(h_rule()); lay.addSpacing(10)
-            lay.addWidget(label("시뮬레이션 전용", "head"))
-            lay.addWidget(label("충돌이 났을 때 화면이 어떻게 바뀌는지 확인합니다. 실제 로봇에는 보내지 않습니다.", "pageHint", wrap=True))
-            b = button("충돌 모의 발생", "outline"); b.setFixedWidth(200)
-            b.clicked.connect(self.req_sim_collision)
-            lay.addWidget(b)
         lay.addStretch()
         return f
 
@@ -582,8 +576,7 @@ class MainWindow(QMainWindow):
                           (self.req_estop_reset, "reset_estop"), (self.req_mode, "set_mode"),
                           (self.req_home, "go_home"), (self.req_jog, "jog"),
                           (self.req_jog_task, "jog_task"), (self.req_jog_stop, "jog_stop"),
-                          (self.req_move_joint, "move_joint"), (self.req_move_linear, "move_linear"),
-                          (self.req_sim_collision, "sim_collision")):
+                          (self.req_move_joint, "move_joint"), (self.req_move_linear, "move_linear")):
             sig.connect(getattr(self.worker, slot))
         self.worker_thread.start()
 
@@ -698,8 +691,14 @@ class MainWindow(QMainWindow):
         self._rx_count = 0
 
     def closeEvent(self, e):
+        # 워커 스레드의 이벤트 루프가 살아 있을 때 정리 슬롯을 실행해 끝날 때까지 기다린다
+        # (동작 정지 -> 노드 정리). 스레드를 먼저 끝내면 정지 명령이 나가지 않는다.
+        if self.worker_thread.isRunning():
+            QMetaObject.invokeMethod(self.worker, "shutdown", Qt.BlockingQueuedConnection)
         self.worker_thread.quit()
-        self.worker_thread.wait(1000)
+        if not self.worker_thread.wait(2000):
+            self.worker_thread.terminate()
+            self.worker_thread.wait(500)
         super().closeEvent(e)
 
 
@@ -707,4 +706,8 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     win = MainWindow()
     win.show()
+    # 터미널의 Ctrl+C / kill(SIGTERM) 도 창 닫기와 같은 정리 절차를 거치게 한다
+    signal.signal(signal.SIGINT, lambda *_: win.close())
+    signal.signal(signal.SIGTERM, lambda *_: win.close())
+    _sig_timer = QTimer(); _sig_timer.start(200); _sig_timer.timeout.connect(lambda: None)  # 파이썬이 시그널을 처리할 틈
     sys.exit(app.exec_())
