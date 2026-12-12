@@ -29,11 +29,21 @@ class RunSignal:
     def __init__(self, name):
         self.name = name
         self.run_id = f"{time.strftime('%Y%m%d_%H%M%S')}_{os.getpid()}"
-        self.phase = ""
+        self._phase = ""
+        self._now = threading.Event()    # 단계가 바뀌면 진행 신호를 바로 내라는 표시
         self.result = "오류"
         self.error = ""
         self._stop = threading.Event()
         self._thread = None
+
+    @property
+    def phase(self):
+        return self._phase
+
+    @phase.setter
+    def phase(self, name):
+        self._phase = name
+        self._now.set()
 
     def start(self):
         global _current
@@ -72,8 +82,9 @@ class RunSignal:
             alive = time.time() + ALIVE_S
             while not self._stop.is_set():
                 ex.spin_once(timeout_sec=0.05)
-                if time.time() >= alive:
-                    alive += ALIVE_S
+                if self._now.is_set() or time.time() >= alive:
+                    self._now.clear()
+                    alive = time.time() + ALIVE_S
                     announce("alive")
             announce("end", result=self.result)
             end = time.time() + 0.5            # 끝 신호가 나갈 시간을 잠깐 줌

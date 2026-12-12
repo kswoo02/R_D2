@@ -168,3 +168,7 @@
 2026-12-11 21:30 | 변경 | ws_dsr/src/rokey: run_signal.py 추가(/labter/run 으로 start·alive·end·단계 이름을 냄, labter JointRecorder 와 같은 형식, 관절값 파일은 안 만듦, LABTER_RECORD=0 이면 끔). pour_move·lid_close·shake_move 의 main 과 full_process(전체를 한 번에)에서 시작·끝 신호를 내고, RunLog.begin 이 단계 이름을 넘김. 끝 신호는 메모 입력 전에 냄 | 문법 검사 통과
 2026-12-11 21:30 | 시험 | 가상 신호 시험(로봇 안 움직임): RunSignal 로 start/alive/end 와 단계 이름 전달 확인. 이 PC 수집기(rd2-collector)가 받아 sig_test_완료.jsonl(27줄)을 저장하고 MinIO 로 올림 | 성공. 시험 파일 runs/20261211/20261211_212938_67915_sig_test_완료.jsonl 은 MinIO 에 남음(업로드 키에 삭제 권한 없음)
 2026-12-11 21:30 | 확인 | 아직 확인 안 됨: 로봇 PC 에서 colcon build 후 pour_move·full_process 실제 실행 때 녹화·업로드가 되는지, 관절값 줄에 단계 이름이 붙는지 | 확인 안 됨
+2026-12-12 11:41 | 변경 | hmi 실행 기록 화면: 파일 이름을 프로그램명·시각으로 풀어 보이고(describe), 결과 색 표시, 요약 문장(busiest_joint) 추가, MinIO·줄·J1~J6 범위 같은 내부 용어 제거 | 오프스크린 렌더 확인(실제 MinIO 기록 2건), test_runs_store 5개 통과. 가상/실제 로봇 시험 아님
+2026-12-12 11:47 | 문제 | 사용자 확인: 비상정지 버튼을 눌렀는데 비상정지가 안 됨(가상/실제, 어느 화면인지 확인 안 됨). 코드상 hmi 는 MoveStop stop_mode=0(STO) 을 보내고 화면은 상태 EMERGENCY_STOP 이 와야 '비상정지'로 표시함 | 원인 확인 안 됨(HMI 로그는 화면에만 있고 파일이 없어 당시 메시지를 모름)
+2026-12-12 09:10 | 변경 | labter: slot_move 에 단계(phase) 신호 추가(lid_open 과 같은 방식). run_log.py JointRecorder 와 rokey/run_signal.py 는 단계가 바뀌면 진행 신호를 바로 냄(전에는 최대 1초 늦음). key_move 는 키보드 직접 조종이라 단계 없이 실행 시작·끝 신호만 냄 | 문법 검사 통과
+2026-12-12 09:10 | 시험 | 가상 신호 시험을 수집기가 안 듣는 ROS 도메인 77 에서 함(MinIO 에 안 올라감): 단계 변경 시 alive 신호에 단계 이름이 바로 실림 | 성공. 앞서 21:30 시험 파일이 실제 버킷에 올라간 것은 잘못이었음(사용자 지적), 삭제 권한이 없어 그대로 남음

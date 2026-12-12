@@ -25,7 +25,7 @@ import rclpy
 from rclpy.signals import SignalHandlerOptions
 import DR_init
 
-from labter.run_log import Log
+from labter.run_log import Log, phase
 
 ROBOT_ID, ROBOT_MODEL = "dsr01", "m0609"
 DR_init.__dsr__id, DR_init.__dsr__model = ROBOT_ID, ROBOT_MODEL
@@ -218,7 +218,9 @@ def run(node, auto):
             input(f"[{i}/{len(steps)}] {name}  - Enter 를 누르면 진행")
         else:
             print(f"[{i}/{len(steps)}] {name}", flush=True)
+        phase(f"{i}/{len(steps)} {name}")      # 관절값 기록의 줄마다 붙음 (Enter 를 누른 뒤, 동작 직전)
         action()
+    phase("")
     print("완료", flush=True)
 
 

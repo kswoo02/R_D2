@@ -27,11 +27,21 @@ class JointRecorder:
     def __init__(self, path, run_id="", name=""):
         self.path, self.rows, self.error = path, 0, ""
         self.run_id, self.name, self.result = run_id, name, "오류"
-        self.phase = ""
+        self._phase = ""
+        self._announce_now = threading.Event()    # 단계가 바뀌면 진행 신호를 바로 내라는 표시
         self._latest = None
         self._stop = threading.Event()
         self._thread = None
         self._file = None
+
+    @property
+    def phase(self):
+        return self._phase
+
+    @phase.setter
+    def phase(self, name):
+        self._phase = name
+        self._announce_now.set()
 
     def start(self):
         try:
@@ -73,8 +83,9 @@ class JointRecorder:
             nxt = time.time()
             while not self._stop.is_set():
                 ex.spin_once(timeout_sec=0.02)
-                if time.time() >= alive:
-                    alive += ALIVE_S
+                if self._announce_now.is_set() or time.time() >= alive:
+                    self._announce_now.clear()
+                    alive = time.time() + ALIVE_S
                     announce("alive")
                 if time.time() >= nxt:
                     nxt += period
