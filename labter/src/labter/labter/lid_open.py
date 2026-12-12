@@ -50,6 +50,7 @@ from rclpy.signals import SignalHandlerOptions
 import DR_init
 
 # 로봇 설정(DR_init), 그리퍼, 정지 명령은 slot_move 것을 그대로 씀
+from labter import collision
 from labter.key_move import ELBOW_MAX, ELBOW_MIN, KeyMove, posx_to_tf
 from labter.run_log import Log, phase
 from labter.slot_move import GRIP_FORCE as BODY_FORCE
@@ -292,16 +293,26 @@ def run(node, lid, auto, part, speed, go):
         while moving():
             time.sleep(0.05)
         time.sleep(0.3)
+        if collision.check(node, dr, what):
+            return False   # 충돌 등으로 멈췄다가 복구함: 같은 목표를 다시 보내야 함
         if dr.get_robot_state() != 1:
             raise RuntimeError(f"{what} 중 로봇이 멈춤: 펜던트 알람 확인")
+        return True
+
+    def send_done(send, what):
+        # 보내고 끝날 때까지 기다림. 멈췄다가 복구했으면 같은 목표를 다시 보냄
+        collision.check(node, dr, what)
+        if send() != 0:
+            raise RuntimeError(f"{what} 실패")
+        while not finish(what):
+            if send() != 0:
+                raise RuntimeError(f"{what} 실패")
 
     def scaled(vel):
         return vel * (min(speed, SLOW_MAX) if vel == SLOW else speed)
 
     def joint(target, vel=VEL_J, k=speed):
-        if dr.amovej(posj(target), vel=vel * k, acc=ACC_J * k) != 0:
-            raise RuntimeError("관절 이동 실패")
-        finish("관절 이동")
+        send_done(lambda: dr.amovej(posj(target), vel=vel * k, acc=ACC_J * k), "관절 이동")
         arrive(lambda: [float(v) for v in dr.get_current_posj()], target, 0.5, "관절값")
 
     def where():
@@ -309,9 +320,7 @@ def run(node, lid, auto, part, speed, go):
 
     def line(target, vel):
         vel = scaled(vel)
-        if dr.amovel(posx(target), vel=vel, acc=vel, ref=dr.DR_BASE) != 0:
-            raise RuntimeError("직선 이동 실패")
-        finish("직선 이동")
+        send_done(lambda: dr.amovel(posx(target), vel=vel, acc=vel, ref=dr.DR_BASE), "직선 이동")
         arrive(lambda: where()[:3], target[:3], 1.0, "좌표")
 
     def rise_to(z, vel=FAST):
@@ -378,6 +387,13 @@ def run(node, lid, auto, part, speed, go):
             if time.monotonic() - t0 > 3.0:
                 raise RuntimeError("로봇이 멈추지 않음: 비상정지")
             time.sleep(POLL)
+
+    def unsoft():
+        # 힘 제어 단계 중에 멈췄다가 복구한 뒤: 남아 있을 수 있는 누르는 힘·순응제어를 끄고 단계를 다시 함
+        dr.release_force(0.3)
+        time.sleep(0.4)
+        dr.release_compliance_ctrl()
+        time.sleep(0.3)
 
     @contextlib.contextmanager
     def soft(stiff, press=0.0):
@@ -859,7 +875,7 @@ def run(node, lid, auto, part, speed, go):
         else:
             print(f"[{i}/{len(steps)}] {name}", flush=True)
         phase(f"{i}/{len(steps)} {name}")      # 관절값 기록의 줄마다 붙음 (Enter 를 누른 뒤, 동작 직전)
-        action()
+        collision.step(node, dr, name, action, after=unsoft)
     phase("")
     holding = real and rg.status() & rg.GRIPPED
     if go == "place":
