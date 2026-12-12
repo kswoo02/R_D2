@@ -13,7 +13,7 @@
 #
 # [실행] 터미널 2 (위의 unset, export, source 세 줄을 먼저 입력)
 #   ros2 run rokey pour_move            동작마다 Enter 를 눌러야 진행 (처음에는 이걸로)
-#   ros2 run rokey pour_move auto       처음에 Enter 한 번만 누르고 끝까지 진행
+#   ros2 run rokey pour_move auto       Enter 없이 끝까지 진행 (출발 전 1초 알림, 무게만 입력)
 #   -> 처음에는 sodvir(가상 로봇)로 끝까지 도는지 먼저 확인할 것
 # [중단] Ctrl+C : 그 자리에서 멈추고 종료 (잡은 물건은 놓지 않음)
 #
@@ -41,7 +41,7 @@ import rclpy
 from rclpy.signals import SignalHandlerOptions
 import DR_init
 
-from rokey import run_signal
+from rokey import pour_db, run_signal
 
 ROBOT_ID, ROBOT_MODEL = "dsr01", "m0609"
 DR_init.__dsr__id, DR_init.__dsr__model = ROBOT_ID, ROBOT_MODEL
@@ -71,6 +71,7 @@ TURN_X, TURN_Z = 80.0, 250.0    # 그리퍼 방향을 돌리는 곳: 자리에�
 TILT_DEG = 120.0       # 최종 기울기: 툴 Z축(그리퍼가 향한 축) 기준 회전. + 이면 병 입구가 -Y 쪽으로 넘어감
 POUR_X = [589.54, -136.80, 320.77, 164.03, -92.56, -90.04]   # 붓기 위치 (펜던트에서 맞춘 세운 자세).
                        # 여기서 C 만 TILT_DEG 더해 그 자리에서 기울임. None 이면 아래 FUNNEL_DZ 등으로 계산
+WEIGH_N, WEIGH_DT, WEIGH_SETTLE = 6, 0.2, 0.5   # 로봇 무게 측정: 읽는 횟수, 간격(s), 멈춘 뒤 기다림(s). 힘 서비스는 느리게 부름
 TILT_HOLD = 2.0        # 기울인 채 유지하는 시간
 POUR_YAW = -60.0       # 붓기 전에 그리퍼를 수평으로 돌리는 각도. 0 이면 J3 130~136° 로 실제 로봇 한계를 넘음
 MOUTH_GAP = 3.0        # 들고 있는 병 입구의 가장 낮은 점 ~ 빈 병 입구 윗면 간격 (mm)
@@ -88,7 +89,8 @@ OPEN_WIDTH = 110.0     # 잡기 전에 벌리는 폭 (110 = RG2 최대)
 RELEASE_GAP = 10.0     # 놓을 때 잡은 폭보다 더 벌리는 양
 GRIP_FORCE, OPEN_FORCE = 20.0, 10.0   # N
 VEL_J, ACC_J = 30, 30  # 관절 이동 (deg/s)  (이전 20)
-FAST, SLOW = 120, 50   # 직선 이동 (mm/s). SLOW 는 자리에 넣고 뺄 때, 들고 있을 때  (이전 80, 30)
+FAST, SLOW = 120, 50   # 직선 이동 (mm/s). SLOW 는 자리에 넣고 뺄 때, 내려놓을 때  (이전 80, 30)
+CARRY = 120            # 병을 들고 옮길 때 (들기, 붓기 위치로, 자리 위로 돌아가기) 직선 속도 (mm/s)  (이전 50 -> 80)
 
 RG_IP, RG_PORT, RG_UNIT = "192.168.1.1", 502, 65
 
@@ -135,6 +137,8 @@ class RunLog:
         self.grip, self.release = {}, {}       # 병 이름 -> 잡은 폭 / 놓은 폭
         self.pos_max, self.rot_max, self.j3_max = 0.0, 0.0, 0.0
         self.check_s = None                    # 경로 검사 시간
+        self.robot_g = {}                      # 병 이름 -> 로봇 힘 센서로 어림한 무게 (g)
+        self._zero = {}                        # 병 이름 -> 잡기 전 빈손 힘 [Fx, Fy, Fz]
 
     def begin(self, no, name, bottle, kind, wait_s):
         run_signal.phase(f"{self.prefix}{no} {name}")   # 수집기가 관절값 줄마다 단계 이름을 붙임
@@ -492,6 +496,37 @@ def run(node, auto, log):
         else:
             print("   (가상 로봇: 그리퍼 건너뜀)")
 
+    def tool_force():
+        """멈춘 상태에서 WEIGH_N 번 읽은 베이스 기준 힘 [Fx, Fy, Fz] 평균 (N). 못 읽으면 None"""
+        time.sleep(WEIGH_SETTLE)
+        fs = []
+        for _ in range(WEIGH_N):
+            try:
+                f = dr.get_tool_force(dr.DR_BASE)
+                if isinstance(f, (list, tuple)) and len(f) >= 3:
+                    fs.append([float(v) for v in f[:3]])
+            except Exception:
+                pass
+            time.sleep(WEIGH_DT)
+        return [sum(v) / len(fs) for v in zip(*fs)] if fs else None
+
+    def weigh_zero(name):
+        """잡기 직전 (병을 감싼 채 아직 안 잡음): 빈손 힘을 기억"""
+        if real:
+            log._zero[name] = tool_force()
+
+    def weigh(name):
+        """든 직후 멈춘 상태에서 힘을 읽어, 빈손 때와의 차이로 무게를 어림. 실패해도 동작은 계속"""
+        if not real:
+            return
+        zero, now = log._zero.get(name), tool_force()
+        if zero is None or now is None:
+            print("   로봇 무게 측정 실패 (힘 값을 못 읽음)", flush=True)
+            return
+        g = math.dist(now, zero) / 9.80665 * 1000.0
+        log.robot_g[name] = round(g, 1)
+        print(f"   로봇이 잰 {name} 병 무게: 약 {g:.0f} g (힘 센서라 ±100~200 g 틀릴 수 있음)", flush=True)
+
     def tilt():
         # 붓기 위치에서 그 자리(잡은 점 고정)에서 천천히 TILT_DEG 까지 기울이기 -> 유지 -> 세우기
         line(POUR_TILT, [POUR_SLOW, POUR_SLOW])
@@ -506,12 +541,12 @@ def run(node, auto, log):
         return [(name, kind, n, a) for kind, (n, a) in zip(kinds, [
             (f"{name} 자리 뒤 위쪽에서 그리퍼 방향 맞추기", lambda: joint(turn_j[name])),
             (f"{name} 자리 앞으로 다가가기 (-X {BACK:g} mm)", lambda: line(at(P_X, -BACK), FAST)),
-            (f"{name} 자리로 들어가기 (+X)", lambda: line(at(P_X), SLOW)),
+            (f"{name} 자리로 들어가기 (+X), 빈손 힘 재기", lambda: (line(at(P_X), SLOW), weigh_zero(name))),
             (f"{name} 잡기", grip),
-            (f"그 자리에서 {LIFT:g} mm 들기", lambda: line(at(P_X, 0, 0, LIFT), SLOW)),
-            ("붓기 위치로 가기 (세운 채)", lambda: line(POUR_POS, SLOW)),
+            (f"그 자리에서 {LIFT:g} mm 들기, 무게 재기", lambda: (line(at(P_X, 0, 0, LIFT), CARRY), weigh(name))),
+            ("붓기 위치로 가기 (세운 채)", lambda: line(POUR_POS, CARRY)),
             (f"붓기: 그 자리에서 천천히 {TILT_DEG:g}° 까지 기울이기 -> {TILT_HOLD:g} 초 -> 세우기", tilt),
-            (f"{name} 자리 위 {LIFT:g} mm 로 돌아가기 (그리퍼 방향 되돌리기)", lambda: line(at(P_X, 0, 0, LIFT), SLOW)),
+            (f"{name} 자리 위 {LIFT:g} mm 로 돌아가기 (그리퍼 방향 되돌리기)", lambda: line(at(P_X, 0, 0, LIFT), CARRY)),
             (f"{name} 자리로 내려놓기", lambda: line(at(P_X), SLOW)),
             (f"{name} 그리퍼 놓기", release),
             (f"빈손으로 {BACK:g} mm 빠지기 (-X)", lambda: line(at(P_X, -BACK), SLOW)),
@@ -531,7 +566,11 @@ def run(node, auto, log):
     print(f"B 관절값 {[round(v, 2) for v in B_J]}")
     for i, (bottle, kind, name, action) in enumerate(steps, 1):
         t_wait = time.monotonic()
-        if not auto or i == 1:
+        if auto and i == 1:
+            # auto 는 Enter 없이 끝까지 감. 출발 전 1초만 알려 줌 (이때 Ctrl+C 로 취소)
+            print("auto: 1초 뒤 출발 (Ctrl+C = 취소)", flush=True)
+            time.sleep(1.0)
+        if not auto:
             input(f"[{i}/{len(steps)}] {name}  - Enter 를 누르면 진행")
         else:
             print(f"[{i}/{len(steps)}] {name}", flush=True)
@@ -554,6 +593,14 @@ def stop_robot(node):
 
 
 def main():
+    # 실행 전 병 무게 (auto 여도 로봇이 움직이기 전에 물음). 여기서 Ctrl+C 면 로봇을 건드리지 않고 끝냄
+    started_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        before = pour_db.ask_weights("붓기 전", ("a", "b"))   # 받는 병은 붓기 전에 묻지 않음
+    except (KeyboardInterrupt, EOFError):
+        print("\n취소", flush=True)
+        sys.exit(1)
+
     # Ctrl+C 때 통신이 먼저 끊기면 정지 명령을 못 보내므로, 신호 처리를 직접 함
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
     node = rclpy.create_node("pour_move", namespace=ROBOT_ID)
@@ -576,18 +623,29 @@ def main():
     finally:
         log.end(result)              # 하다 멈춘 단계도 남김
         sig.stop(result)             # 동작이 끝났으니 녹화도 끝 (메모 입력 시간은 빼기)
-        note = ""
-        if result == "완료":
-            try:
-                note = input("메모 (예: 부은 양 g, 흘린 양 g, 관찰. 없으면 Enter): ").strip()
-            except (KeyboardInterrupt, EOFError):
-                pass
+        note, after = "", {}
+        try:
+            after = pour_db.ask_weights("붓기 후", ("recv",))     # 받는 병만 묻고 끝냄 (메모는 묻지 않음). 멈추거나 오류여도 물음
+        except (KeyboardInterrupt, EOFError):
+            pass
+        row = {}
         try:
             row = log.finish(result, error, note)
             print(f"기록: {LOG_DIR}/runs.csv, steps.csv  (전체 {row['전체 시간(s)']} s, "
                   f"로봇 동작 {row['로봇 동작 시간(s)']} s)", flush=True)
         except OSError as e:
             print(f"기록 실패: {e}", flush=True)
+        num = lambda v: v if isinstance(v, (int, float)) else None
+        path, saved = pour_db.save(log.id, started_at, log.auto, result, error,
+                                   num(row.get("전체 시간(s)")), num(row.get("로봇 동작 시간(s)")), before, after, note, TILT_DEG, POUR_SLOW, TILT_HOLD,
+                                   log.robot_g.get("A"), log.robot_g.get("B"), CARRY)
+        if path:
+            show = lambda v: "-" if v is None else f"{v:g} g"
+            print(f"무게 기록: {path}  (붓기 전 A {show(saved['a_before_g'])}, B {show(saved['b_before_g'])}, "
+                  f"로봇이 잰 A {show(saved['a_robot_g'])}, B {show(saved['b_robot_g'])} / "
+                  f"붓기 후 받는 병 {show(saved['recv_after_g'])}, 기울기 {TILT_DEG:g}도, 속도 {POUR_SLOW:g}도/s, 유지 {TILT_HOLD:g}s)", flush=True)
+        else:
+            print(f"무게 기록 실패: {saved}", flush=True)
         node.destroy_node()
         rclpy.shutdown()
     sys.exit(code)
