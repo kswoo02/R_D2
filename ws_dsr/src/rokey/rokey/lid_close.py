@@ -25,7 +25,7 @@ import rclpy
 from rclpy.signals import SignalHandlerOptions
 import DR_init
 
-from rokey import run_signal
+from rokey import collision, run_signal
 
 from rokey.pour_move import (
     OPEN_FORCE, ROBOT_ID, START_J, TCP, TCP_SIM, TCP_SIM_POS, TOOL, Gripper, RunLog, append_csv, r2, stop_robot)
@@ -204,8 +204,11 @@ def run(node, auto, log, speed=1.0):
         while moving():
             time.sleep(0.05)
         time.sleep(0.3)
+        if collision.check(node, dr, what):
+            return False   # 충돌 등으로 멈췄다가 복구함: 같은 목표를 다시 보내야 함
         if dr.get_robot_state() != 1:
             raise RuntimeError(f"{what} 중 로봇이 멈춤: 펜던트 알람 확인")
+        return True
 
     def scaled(vel):
         return vel * (min(speed, SLOW_MAX) if vel == SLOW else speed)
@@ -214,9 +217,12 @@ def run(node, auto, log, speed=1.0):
         """보내고 끝날 때까지 기다린 뒤 도착 확인. 알람 없이 목표 앞에서 멈추면 같은 목표를 최대 2번 다시 보냄
         (pour_move 와 같은 처리. 가상 로봇에서 자주, 실제 로봇에서도 가끔 있음)"""
         for attempt in range(3):
+            collision.check(node, dr, what)
             if send() != 0:
                 raise RuntimeError(f"{what} 실패")
-            finish(what)
+            while not finish(what):   # 멈췄다가 복구했으면 같은 목표를 다시 보냄 (재시도 횟수에 안 셈)
+                if send() != 0:
+                    raise RuntimeError(f"{what} 실패")
             try:
                 return arrive(read, target, limit, what)
             except RuntimeError:
@@ -604,6 +610,13 @@ def run(node, auto, log, speed=1.0):
                 why = "손가락이 뚜껑에서 미끄러짐"
         return why, gap
 
+    def unsoft():
+        # 힘 제어 단계 중에 멈췄다가 복구한 뒤: 남아 있을 수 있는 누르는 힘·순응제어를 끄고 단계를 다시 함
+        dr.release_force(0.3)
+        time.sleep(0.4)
+        dr.release_compliance_ctrl()
+        time.sleep(0.3)
+
     # lid_open 의 go=close 와 같은 순서 (이미 뚜껑을 잡고 있으면 잡는 동작은 건너뜀)
     steps = [("", "준비", "위로 빠진 뒤 시작좌표로 이동", to_start)]
     if holding:
@@ -637,7 +650,7 @@ def run(node, auto, log, speed=1.0):
         else:
             print(f"[{i}/{len(steps)}] {name}", flush=True)
         log.begin(i, name, who, kind, time.monotonic() - t_wait)
-        action()
+        collision.step(node, dr, name, action, after=unsoft)
         log.end("완료", [float(v) for v in dr.get_current_posj()])
     print("완료: 뚜껑 닫음", flush=True)
 

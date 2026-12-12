@@ -30,7 +30,7 @@ import rclpy
 from rclpy.signals import SignalHandlerOptions
 import DR_init
 
-from rokey import run_signal
+from rokey import collision, run_signal
 
 from rokey.pour_move import (
     A_J, A_X, ACC_J, FAST, GRIP_FORCE, JOINT_LIMIT, JOINT_TOL, JUMP_LIMIT, LIFT, OPEN_FORCE,
@@ -226,8 +226,11 @@ def run(node, auto, log):
             done = done + 1 if dr.check_motion() == 0 else 0
             time.sleep(0.05)
         time.sleep(0.3)
+        if collision.check(node, dr, what):
+            return False   # 충돌 등으로 멈췄다가 복구함: 같은 목표를 다시 보내야 함
         if dr.get_robot_state() != 1:
             raise RuntimeError(f"{what} 중 로봇이 멈춤: 펜던트 알람 확인")
+        return True
 
     ptol, jtol = (POS_TOL, JOINT_TOL) if real else (SIM_POS_TOL, SIM_JOINT_TOL)
 
@@ -244,9 +247,12 @@ def run(node, auto, log):
         for attempt in range(3 if retry else 1):
             if attempt and log.cur:
                 log.cur["retry"] += 1
+            collision.check(node, dr, what)
             if send() != 0:
                 raise RuntimeError(f"{what} 실패")
-            finish(what)
+            while not finish(what):   # 멈췄다가 복구했으면 같은 목표를 다시 보냄 (재시도 횟수에 안 셈)
+                if send() != 0:
+                    raise RuntimeError(f"{what} 실패")
             try:
                 arrived(lambda: gap() <= tol, f"{what}: 목표에 도착하지 못함 (차이 {gap():.1f})")
                 return
@@ -359,7 +365,7 @@ def run(node, auto, log):
         else:
             print(f"[{i}/{len(steps)}] {name}", flush=True)
         log.begin(i, name, bottle, kind, time.monotonic() - t_wait)
-        action()
+        collision.step(node, dr, name, action)
         log.end("완료", now_j())
     print("완료", flush=True)
 
