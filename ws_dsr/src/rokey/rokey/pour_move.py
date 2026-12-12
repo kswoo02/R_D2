@@ -144,7 +144,8 @@ class RunLog:
         self.grip, self.release = {}, {}       # 병 이름 -> 잡은 폭 / 놓은 폭
         self.pos_max, self.rot_max, self.j3_max = 0.0, 0.0, 0.0
         self.check_s = None                    # 경로 검사 시간
-        self.robot_g = {}                      # 병 이름 -> 로봇 힘 센서로 어림한 무게 (g)
+        self.robot_g = {}                      # 병 이름 -> 로봇 힘 센서로 어림한 무게 (g), X·Y·Z 힘 차이의 크기
+        self.robot_gz = {}                     # 병 이름 -> 위아래(Z) 힘 차이만으로 어림한 무게 (g)
         self._zero = {}                        # 병 이름 -> 잡기 전 빈손 힘 [Fx, Fy, Fz]
 
     def begin(self, no, name, bottle, kind, wait_s):
@@ -325,7 +326,7 @@ def run(node, auto, log, bottles="AB"):
 
     # 툴/TCP 는 수동 모드(0)에서만 설정됨
     tcp = TCP
-    dr.set_robot_mode(0)
+    dsr_set_mode(node, 0)
     if not real:
         # 가상 로봇: 그리퍼 길이를 넣은 TCP 를 (다시) 등록해서 사용
         for c in (dr._ros2_config_create_tcp, dr._ros2_config_delete_tcp):
@@ -333,18 +334,18 @@ def run(node, auto, log, bottles="AB"):
                 print(f"기다리는 중: {c.srv_name}", flush=True)
         dr.del_tcp(TCP_SIM)   # 이전 실행에서 등록한 것 정리 (없으면 실패해도 무시)
         if dr.add_tcp(TCP_SIM, TCP_SIM_POS) != 0:
-            dr.set_robot_mode(1)
+            dsr_set_mode(node, 1)
             raise RuntimeError(f"가상 로봇 TCP {TCP_SIM} 등록 실패")
         tcp = TCP_SIM
     # 컨트롤러가 막 켜진 직후에는 첫 설정이 실패할 때가 있어 최대 3번 시도
     for attempt in range(3):
-        failed = [n for n, ok in (("툴", dr.set_tool(TOOL) == 0), ("TCP", dr.set_tcp(tcp) == 0),
-                                  ("자동 모드", dr.set_robot_mode(1) == 0)) if not ok]
+        failed = [n for n, ok in (("툴", dsr_set_tool(node, TOOL) == 0), ("TCP", dsr_set_tcp(node, tcp) == 0),
+                                  ("자동 모드", dsr_set_mode(node, 1) == 0)) if not ok]
         if not failed:
             break
         print(f"   !! {', '.join(failed)} 설정 실패 -> 다시 시도 ({attempt + 1}/2)", flush=True)
         time.sleep(1.0)
-        dr.set_robot_mode(0)
+        dsr_set_mode(node, 0)
     else:
         raise RuntimeError(f"{', '.join(failed)} 설정 실패")
     print(f"툴 {TOOL} / TCP {tcp}" + ("" if real else f" (가상 로봇 전용, 오프셋 {TCP_SIM_POS[:3]})"), flush=True)
@@ -532,9 +533,10 @@ def run(node, auto, log, bottles="AB"):
         if zero is None or now is None:
             print("   로봇 무게 측정 실패 (힘 값을 못 읽음)", flush=True)
             return
-        g = math.dist(now, zero) / 9.80665 * 1000.0
-        log.robot_g[name] = round(g, 1)
-        print(f"   로봇이 잰 {name} 병 무게: 약 {g:.0f} g (힘 센서라 ±100~200 g 틀릴 수 있음)", flush=True)
+        g = math.dist(now, zero) / 9.80665 * 1000.0          # X·Y·Z 차이를 합친 크기 (예전부터 쓰던 값)
+        gz = abs(now[2] - zero[2]) / 9.80665 * 1000.0        # 위아래(Z) 차이만: 병 무게는 아래로만 걸림
+        log.robot_g[name], log.robot_gz[name] = round(g, 1), round(gz, 1)
+        print(f"   로봇이 잰 {name} 병 무게: 약 {g:.0f} g (XYZ), {gz:.0f} g (Z만) (힘 센서라 ±100~200 g 틀릴 수 있음)", flush=True)
 
     def tilt():
         # 붓기 위치에서 그 자리(잡은 점 고정)에서 천천히 TILT_DEG 까지 기울이기 -> 유지 -> 세우기
@@ -590,6 +592,42 @@ def run(node, auto, log, bottles="AB"):
     print("완료", flush=True)
 
 
+def call_srv(node, client, req, name, timeout=3.0, tries=3):
+    """서비스를 부르고 timeout 초 안에 응답이 없으면 다시 보냄 (성공 0, 실패 -1).
+    DSR_ROBOT2 의 set_tool 등은 응답을 끝없이 기다려서, 컨트롤러가 응답을 못 보내면
+    (로그: failed to send response ... (timeout)) 그대로 멈추므로 이것으로 대신 부름.
+    tries 번 모두 응답이 없으면 RuntimeError."""
+    for i in range(tries):
+        fut = client.call_async(req)
+        rclpy.spin_until_future_complete(node, fut, timeout_sec=timeout)
+        if fut.done():
+            res = fut.result()
+            return 0 if (res is not None and res.success) else -1
+        client.remove_pending_request(fut)
+        if i + 1 < tries:
+            print(f"   !! {name} 응답 없음 ({timeout:g} 초) -> 다시 보냄 ({i + 1}/{tries - 1})", flush=True)
+    raise RuntimeError(f"{name}: 컨트롤러 응답 없음 ({tries} 번 x {timeout:g} 초)")
+
+
+# 툴/TCP/모드 설정: 응답이 사라지면 DSR_ROBOT2 함수는 끝없이 멈추므로 call_srv 로 부름 (성공 0, 실패 -1)
+def dsr_set_mode(node, m):
+    import DSR_ROBOT2 as dr
+    from dsr_msgs2.srv import SetRobotMode
+    return call_srv(node, dr._ros2_set_robot_mode, SetRobotMode.Request(robot_mode=m), f"모드 {m} 설정")
+
+
+def dsr_set_tool(node, name):
+    import DSR_ROBOT2 as dr
+    from dsr_msgs2.srv import SetCurrentTool
+    return call_srv(node, dr._ros2_set_current_tool, SetCurrentTool.Request(name=name), "툴 설정")
+
+
+def dsr_set_tcp(node, name):
+    import DSR_ROBOT2 as dr
+    from dsr_msgs2.srv import SetCurrentTcp
+    return call_srv(node, dr._ros2_set_current_tcp, SetCurrentTcp.Request(name=name), "TCP 설정")
+
+
 def stop_robot(node):
     from dsr_msgs2.srv import MoveStop
     cli = node.create_client(MoveStop, "dsr_controller2/motion/move_stop")
@@ -640,7 +678,8 @@ def main():
         num = lambda v: v if isinstance(v, (int, float)) else None
         path, saved = pour_db.save(log.id, started_at, log.auto, result, error,
                                    num(row.get("전체 시간(s)")), num(row.get("로봇 동작 시간(s)")), before, after, note, TILT_DEG, POUR_SLOW, TILT_HOLD,
-                                   log.robot_g.get("A"), log.robot_g.get("B"), CARRY)
+                                   log.robot_g.get("A"), log.robot_g.get("B"), CARRY,
+                                   log.robot_gz.get("A"), log.robot_gz.get("B"))
         if path:
             show = lambda v: "-" if v is None else f"{v:g} g"
             print(f"무게 기록: {path}  (붓기 전 A {show(saved['a_before_g'])}, B {show(saved['b_before_g'])}, "

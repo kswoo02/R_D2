@@ -67,7 +67,8 @@ def main():
         sig.stop(result)
         pour = sum(r[2] for r in log.rows if r[1] == "붓기")
         print(f"결과: {result} | 끝낸 단계 {len(log.rows)} | 로봇 동작 {r2(sum(r[2] for r in log.rows))} s, "
-              f"붓기 {r2(pour)} s | 잡은 폭 {r2(log.grip.get(bottle))} mm | 로봇이 잰 무게 {r2(log.robot_g.get(bottle))} g", flush=True)
+              f"붓기 {r2(pour)} s | 잡은 폭 {r2(log.grip.get(bottle))} mm | 로봇이 잰 무게 {r2(log.robot_g.get(bottle))} g (XYZ), "
+              f"{r2(log.robot_gz.get(bottle))} g (Z만)", flush=True)
         after = {}
         try:
             after = pour_db.ask_weights("붓기 후", ("recv",))     # 멈추거나 오류여도 물음
@@ -77,7 +78,8 @@ def main():
         total = (datetime.datetime.now() - datetime.datetime.strptime(started_at, "%Y-%m-%d %H:%M:%S")).total_seconds()
         path, saved = pour_db.save("unit_" + log.id, started_at, auto, result, error, round(total, 2), round(motion, 2),
                                    before, after, f"pour_unit {bottle}", TILT_DEG, POUR_SLOW, TILT_HOLD,
-                                   log.robot_g.get("A"), log.robot_g.get("B"), CARRY)
+                                   log.robot_g.get("A"), log.robot_g.get("B"), CARRY,
+                                   log.robot_gz.get("A"), log.robot_gz.get("B"))
         show = lambda v: "-" if v is None else f"{v:g} g"
         if path:
             print(f"무게 기록: {path}  ({bottle} 병 전 {show(saved[key + '_before_g'])}, "

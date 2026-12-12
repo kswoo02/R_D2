@@ -28,7 +28,8 @@ import DR_init
 from rokey import run_signal
 
 from rokey.pour_move import (
-    OPEN_FORCE, ROBOT_ID, START_J, TCP, TCP_SIM, TCP_SIM_POS, TOOL, Gripper, RunLog, append_csv, r2, stop_robot)
+    OPEN_FORCE, ROBOT_ID, START_J, TCP, TCP_SIM, TCP_SIM_POS, TOOL, Gripper, RunLog, append_csv, r2, stop_robot,
+    dsr_set_mode, dsr_set_tcp, dsr_set_tool)
 
 # --- 뚜껑 자리 (lid_open 의 LIDS 1번: 열 때 내려와서 잡는 곳). 닫을 때 위로 가는 길과 닫힌 높이를 여기서 정함 ---
 LID_X = [576.73, -219.56, 204.26, 45.79, 179.56, -112.06]
@@ -121,24 +122,24 @@ def run(node, auto, log, speed=1.0):
 
     # 툴/TCP 는 수동 모드(0)에서만 설정됨. 가상 로봇은 pour_move 와 같은 가상용 TCP 를 등록해서 씀
     tcp = TCP
-    dr.set_robot_mode(0)
+    dsr_set_mode(node, 0)
     if not real:
         for c in (dr._ros2_config_create_tcp, dr._ros2_config_delete_tcp):
             while not c.wait_for_service(timeout_sec=2.0):
                 print(f"기다리는 중: {c.srv_name}", flush=True)
         dr.del_tcp(TCP_SIM)
         if dr.add_tcp(TCP_SIM, TCP_SIM_POS) != 0:
-            dr.set_robot_mode(1)
+            dsr_set_mode(node, 1)
             raise RuntimeError(f"가상 로봇 TCP {TCP_SIM} 등록 실패")
         tcp = TCP_SIM
     for attempt in range(3):
-        failed = [n for n, ok in (("툴", dr.set_tool(TOOL) == 0), ("TCP", dr.set_tcp(tcp) == 0),
-                                  ("자동 모드", dr.set_robot_mode(1) == 0)) if not ok]
+        failed = [n for n, ok in (("툴", dsr_set_tool(node, TOOL) == 0), ("TCP", dsr_set_tcp(node, tcp) == 0),
+                                  ("자동 모드", dsr_set_mode(node, 1) == 0)) if not ok]
         if not failed:
             break
         print(f"   !! {', '.join(failed)} 설정 실패 -> 다시 시도 ({attempt + 1}/2)", flush=True)
         time.sleep(1.0)
-        dr.set_robot_mode(0)
+        dsr_set_mode(node, 0)
     else:
         raise RuntimeError(f"{', '.join(failed)} 설정 실패")
 

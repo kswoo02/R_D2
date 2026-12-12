@@ -36,7 +36,8 @@ from rokey.pour_move import (
     A_J, A_X, ACC_J, FAST, GRIP_FORCE, JOINT_LIMIT, JOINT_TOL, JUMP_LIMIT, LIFT, OPEN_FORCE,
     OPEN_WIDTH, PATH_DEG, PATH_MM, POS_TOL, RELEASE_GAP, ROBOT_ID, ROT_TOL, SIM_JOINT_TOL, SIM_POS_TOL,
     B_X, MOUTH_Z, SLOW, START_J, STEP_JUMP, TCP, TCP_SIM, TCP_SIM_POS, TOOL, VEL_J, WRIST_MIN,
-    Gripper, RunLog, append_csv, at, pos_gap, r2, rot_gap, rot_zyz, stop_robot)
+    Gripper, RunLog, append_csv, at, pos_gap, r2, rot_gap, rot_zyz, stop_robot,
+    dsr_set_mode, dsr_set_tcp, dsr_set_tool)
 
 # --- 빈 통 자리: 격자 (3,1) (lid_open 의 통 1번 자리). 높이와 그리퍼 각도는 pour_move 의 A/B 와 같음 ---
 # A/B 처럼 -X 쪽 50 mm 앞에서 밀고 들어가면 몸통에 가까워 J3 136° (실제 로봇 한계 넘음).
@@ -101,24 +102,24 @@ def run(node, auto, log):
 
     # 툴/TCP 는 수동 모드(0)에서만 설정됨
     tcp = TCP
-    dr.set_robot_mode(0)
+    dsr_set_mode(node, 0)
     if not real:
         for c in (dr._ros2_config_create_tcp, dr._ros2_config_delete_tcp):
             while not c.wait_for_service(timeout_sec=2.0):
                 print(f"기다리는 중: {c.srv_name}", flush=True)
         dr.del_tcp(TCP_SIM)
         if dr.add_tcp(TCP_SIM, TCP_SIM_POS) != 0:
-            dr.set_robot_mode(1)
+            dsr_set_mode(node, 1)
             raise RuntimeError(f"가상 로봇 TCP {TCP_SIM} 등록 실패")
         tcp = TCP_SIM
     for attempt in range(3):
-        failed = [n for n, ok in (("툴", dr.set_tool(TOOL) == 0), ("TCP", dr.set_tcp(tcp) == 0),
-                                  ("자동 모드", dr.set_robot_mode(1) == 0)) if not ok]
+        failed = [n for n, ok in (("툴", dsr_set_tool(node, TOOL) == 0), ("TCP", dsr_set_tcp(node, tcp) == 0),
+                                  ("자동 모드", dsr_set_mode(node, 1) == 0)) if not ok]
         if not failed:
             break
         print(f"   !! {', '.join(failed)} 설정 실패 -> 다시 시도 ({attempt + 1}/2)", flush=True)
         time.sleep(1.0)
-        dr.set_robot_mode(0)
+        dsr_set_mode(node, 0)
     else:
         raise RuntimeError(f"{', '.join(failed)} 설정 실패")
     print(f"툴 {TOOL} / TCP {tcp}", flush=True)

@@ -25,6 +25,8 @@ COLUMNS = """
     hold_s      REAL,               -- 기울인 채 기다리는 시간 s (TILT_HOLD)
     a_robot_g   REAL,               -- 로봇 힘 센서로 어림한 A 병 무게 (든 직후, ±100~200 g)
     b_robot_g   REAL,
+    a_robot_gz  REAL,               -- 위아래(Z) 힘 차이만으로 어림한 A 병 무게 (2026-12-12 추가)
+    b_robot_gz  REAL,
     carry_speed REAL,               -- 병을 들고 옮기는 직선 속도 mm/s (CARRY)
     a_before_g  REAL, a_after_g  REAL,
     b_before_g  REAL, b_after_g  REAL,
@@ -72,7 +74,7 @@ def _diff(a, b):
 
 
 def save(run_id, started_at, auto, result, error, total_s, motion_s, before, after, note, tilt_deg=None, pour_speed=None, hold_s=None,
-         a_robot_g=None, b_robot_g=None, carry_speed=None):
+         a_robot_g=None, b_robot_g=None, carry_speed=None, a_robot_gz=None, b_robot_gz=None):
     """한 줄 저장. 저장한 파일 경로를 돌려주고, 실패하면 (None, 오류 내용)"""
     before, after = before or {}, after or {}
     g = lambda d, k: d.get(k)
@@ -83,6 +85,7 @@ def save(run_id, started_at, auto, result, error, total_s, motion_s, before, aft
         "total_s": total_s, "motion_s": motion_s, "tilt_deg": tilt_deg,
         "pour_speed": pour_speed, "hold_s": hold_s,
         "a_robot_g": a_robot_g, "b_robot_g": b_robot_g, "carry_speed": carry_speed,
+        "a_robot_gz": a_robot_gz, "b_robot_gz": b_robot_gz,
         "a_before_g": g(before, "a"), "a_after_g": g(after, "a"),
         "b_before_g": g(before, "b"), "b_after_g": g(after, "b"),
         "recv_before_g": g(before, "recv"), "recv_after_g": g(after, "recv"),
@@ -97,7 +100,7 @@ def save(run_id, started_at, auto, result, error, total_s, motion_s, before, aft
         with sqlite3.connect(path, timeout=5) as db:
             db.execute(f"CREATE TABLE IF NOT EXISTS pour_runs ({COLUMNS})")
             have = {r[1] for r in db.execute("PRAGMA table_info(pour_runs)")}
-            for col in ("tilt_deg", "pour_speed", "hold_s", "a_robot_g", "b_robot_g", "carry_speed"):      # 예전에 만든 파일에 칸 추가
+            for col in ("tilt_deg", "pour_speed", "hold_s", "a_robot_g", "b_robot_g", "carry_speed", "a_robot_gz", "b_robot_gz"):      # 예전에 만든 파일에 칸 추가
                 if col not in have:
                     db.execute(f"ALTER TABLE pour_runs ADD COLUMN {col} REAL")
             names = ", ".join(row)

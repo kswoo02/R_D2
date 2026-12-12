@@ -43,6 +43,7 @@ from rclpy.signals import SignalHandlerOptions
 import DR_init
 
 from rokey import pour_db, run_signal
+from rokey.pour_move import dsr_set_mode, dsr_set_tcp, dsr_set_tool   # 응답이 없으면 다시 보내는 설정 함수
 
 ROBOT_ID, ROBOT_MODEL = "dsr01", "m0609"
 DR_init.__dsr__id, DR_init.__dsr__model = ROBOT_ID, ROBOT_MODEL
@@ -323,7 +324,7 @@ def run(node, auto, log):
 
     # 툴/TCP 는 수동 모드(0)에서만 설정됨
     tcp = TCP
-    dr.set_robot_mode(0)
+    dsr_set_mode(node, 0)
     if not real:
         # 가상 로봇: 그리퍼 길이를 넣은 TCP 를 (다시) 등록해서 사용
         for c in (dr._ros2_config_create_tcp, dr._ros2_config_delete_tcp):
@@ -331,18 +332,18 @@ def run(node, auto, log):
                 print(f"기다리는 중: {c.srv_name}", flush=True)
         dr.del_tcp(TCP_SIM)   # 이전 실행에서 등록한 것 정리 (없으면 실패해도 무시)
         if dr.add_tcp(TCP_SIM, TCP_SIM_POS) != 0:
-            dr.set_robot_mode(1)
+            dsr_set_mode(node, 1)
             raise RuntimeError(f"가상 로봇 TCP {TCP_SIM} 등록 실패")
         tcp = TCP_SIM
     # 컨트롤러가 막 켜진 직후에는 첫 설정이 실패할 때가 있어 최대 3번 시도
     for attempt in range(3):
-        failed = [n for n, ok in (("툴", dr.set_tool(TOOL) == 0), ("TCP", dr.set_tcp(tcp) == 0),
-                                  ("자동 모드", dr.set_robot_mode(1) == 0)) if not ok]
+        failed = [n for n, ok in (("툴", dsr_set_tool(node, TOOL) == 0), ("TCP", dsr_set_tcp(node, tcp) == 0),
+                                  ("자동 모드", dsr_set_mode(node, 1) == 0)) if not ok]
         if not failed:
             break
         print(f"   !! {', '.join(failed)} 설정 실패 -> 다시 시도 ({attempt + 1}/2)", flush=True)
         time.sleep(1.0)
-        dr.set_robot_mode(0)
+        dsr_set_mode(node, 0)
     else:
         raise RuntimeError(f"{', '.join(failed)} 설정 실패")
     print(f"툴 {TOOL} / TCP {tcp}" + ("" if real else f" (가상 로봇 전용, 오프셋 {TCP_SIM_POS[:3]})"), flush=True)

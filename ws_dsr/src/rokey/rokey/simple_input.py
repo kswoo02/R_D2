@@ -35,8 +35,9 @@ def main(args=None):
         node.get_logger().info(f"Error importing DSR_ROBOT2 : {e}")
         return
 
-    set_tool("Tool Weight_1")
-    set_tcp("GripperDA_v1")
+    from rokey.pour_move import dsr_set_tcp, dsr_set_tool   # 응답이 없으면 다시 보냄 (끝없이 멈추지 않게)
+    dsr_set_tool(node, "Tool Weight_1")
+    dsr_set_tcp(node, "GripperDA_v1")
 
     homej = posj(0.0, 0.0, 90.0, 0.0, 90.0, 0.0)
     posj1 = posj(0.0, 0.0, 90.0, 0.0, 30.0, 0.0)
