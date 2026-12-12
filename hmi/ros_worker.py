@@ -28,6 +28,7 @@ from dsr_msgs2.srv import (GetCurrentPosj, GetCurrentPosx, GetExternalTorque, Ge
                            JogMulti, MoveJoint, MoveLine, MovePause, MoveResume, MoveStop,
                            SetRobotControl, SetRobotMode)
 
+from run_tracker import RunTracker
 from config import SOURCE_NAMES, HOME_POSE, JOG_DEADMAN_S, JOG_REQUIRES_MANUAL, MOVE_REQUIRES_AUTO
 
 ROBOT_ID = "dsr01"
@@ -74,6 +75,7 @@ class RosWorker(QObject):
         self._results = []                # 최근 조회 결과 (1 = 응답, 0 = 시간 초과) → 손실률
         self._goal = None                 # 진행 중인 이동 목표 (진행률 계산용)
         self._g_stamp = 0.0
+        self._runs = RunTracker()
         self._state = "NOT_READY"
         self._state_ok = False
         self._state_stamp = 0.0
@@ -143,7 +145,7 @@ class RosWorker(QObject):
         self._node.create_subscription(JointState, "/onrobot_joint_states", lambda m: self._note("onrobot_joint_states"), 10)
         self._node.create_subscription(RobotError, "error", self._on_error, 100)
         self._node.create_subscription(RobotDisconnection, "robot_disconnection", self._on_disconnection, 10)
-        self._node.create_subscription(String, "/labter/run", lambda m: self._note("labter_run"), 10)
+        self._node.create_subscription(String, "/labter/run", self._on_run, 10)
         self._make_clients()
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._poll)
@@ -201,6 +203,10 @@ class RosWorker(QObject):
             s["n"] += 1; s["win"] += 1; s["last"] = time.monotonic()
         else:
             s["fail"] += 1
+
+    def _on_run(self, msg):
+        self._note("labter_run")
+        self._runs.on_message(msg.data)
 
     def _on_error(self, msg):
         self._note("error")
@@ -606,5 +612,6 @@ class RosWorker(QObject):
             "sources": [{"key": k, "hz": s["hz"], "n": s["n"], "fail": s["fail"],
                          "age": None if s["last"] is None else now - s["last"]}
                         for k, s in self._src.items()],
+            "runs": self._runs.snapshot(),                 # 지금 도는 작업, 마지막 작업 (/labter/run 신호)
             "stamp": now, "seq": self._seq,
         })

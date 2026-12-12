@@ -309,3 +309,10 @@ main { align-items: center; }
 .bench { position: relative; }
 .bench::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
   background: radial-gradient(ellipse at 50% 48%, transparent 58%, rgba(52,74,104,.30) 100%); }
+
+/* 다른 프로그램(전체 과정 등)이 로봇을 움직이는 중일 때 맨 위에 어느 작업의 어느 단계인지 보여 준다 */
+.ext { display: flex; align-items: baseline; gap: 14px; padding: 9px 22px; background: rgba(255, 210, 63, .12); border-bottom: 1px solid rgba(255, 210, 63, .45); color: var(--now); font-size: 15px; }
+.ext[hidden] { display: none; }
+.ext b { font-weight: 700; }
+.ext #ext-step { color: var(--ink); flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ext #ext-time { color: var(--muted); font-variant-numeric: tabular-nums; }

@@ -18,17 +18,17 @@ const DOING = { pick: "집는 중", move_to_beaker: "비커로 이동 중", pour
 const BEAKER = new THREE.Vector3(0.0, 0.46, 0);
 const BEAKER_H = 0.12, BEAKER_R = 0.055;
 // 맵 좌표는 labter/grid_coordinates.json (15cm 격자, mm, 베이스 기준). 백엔드가 /api/grid 로 내준다.
-// 행,열 = "0,0" (slot_move 1번), "0,2", "1,3" (lid_open 통). 파일이 바뀌면 새로고침만으로 따라온다.
+// 행,열 = "0,0" (slot_move 1번), "0,1", "1,3" (lid_open 통). 파일이 바뀌면 새로고침만으로 따라온다.
 const GRID = await fetch("/api/grid").then((r) => (r.ok ? r.json() : null)).catch(() => null);
 if (!GRID) console.error("격자 좌표(/api/grid)를 읽지 못했다. 맵의 통 위치가 기본값으로 그려진다.");
-// 읽지 못했을 때의 기본값: 위 파일의 실측 기준 좌표(통 0,0 / 통 1,3 / 뚜껑 1,3)와 0,2 = 0,0 에서 y -300
-const FALLBACK = { bottle: { "0,0": { x: 717.55, y: 221.38, z: 104.7 }, "0,2": { x: 717.55, y: -78.62, z: 104.7 }, "1,3": { x: 570.68, y: -225.13, z: 100.93 } },
+// 읽지 못했을 때의 기본값: 위 파일의 실측 기준 좌표(통 0,0 / 통 1,3 / 뚜껑 1,3)와 0,1 = 0,0 에서 y -150
+const FALLBACK = { bottle: { "0,0": { x: 717.55, y: 221.38, z: 104.7 }, "0,1": { x: 717.55, y: 71.38, z: 104.7 }, "1,3": { x: 570.68, y: -225.13, z: 100.93 } },
                    lid: { "1,3": { x: 576.73, y: -219.56, z: 204.26 } } };
 const cellOf = (kind, key) => (GRID && GRID[kind] && GRID[kind][key]) || FALLBACK[kind === "통_옆으로_잡기" ? "bottle" : "lid"][key];
-const bottle00 = cellOf("통_옆으로_잡기", "0,0"), bottle02 = cellOf("통_옆으로_잡기", "0,2");
+const bottle00 = cellOf("통_옆으로_잡기", "0,0"), bottle01 = cellOf("통_옆으로_잡기", "0,1");
 const bottle13 = cellOf("통_옆으로_잡기", "1,3"), lid13 = cellOf("뚜껑_위에서_잡기", "1,3");
 const SLOT_Z = 0;                                                // 바닥에 둔다 (선반 높이는 코드에 없다)
-const SLOT = { cuso4: new THREE.Vector3(bottle00.x / 1000, bottle00.y / 1000, SLOT_Z), methyl: new THREE.Vector3(bottle02.x / 1000, bottle02.y / 1000, SLOT_Z) };
+const SLOT = { cuso4: new THREE.Vector3(bottle00.x / 1000, bottle00.y / 1000, SLOT_Z), methyl: new THREE.Vector3(bottle01.x / 1000, bottle01.y / 1000, SLOT_Z) };
 const ANSWER = new THREE.Vector3(bottle13.x / 1000, bottle13.y / 1000, SLOT_Z);   // 1,3 칸
 const BOTTLE_HALF = 0.061;                  // 병 중심에서 마개 끝까지
 const Z_TRAVEL = 0.32;                      // 병을 든 채 이동하는 TCP 높이
@@ -191,7 +191,7 @@ export function createBench(host) {
     [base, pan].forEach((m) => { m.castShadow = true; });
     sc.add(base, panel, digits, pan); sc.position.set(-0.3, 0.0, 0); sc.rotation.z = 0; scene.add(sc); }
 
-  // 격자 칸 표시: 요청한 세 칸(0,0 / 0,2 / 1,3)만 바닥에 원으로 그린다
+  // 격자 칸 표시: 요청한 세 칸(0,0 / 0,1 / 1,3)만 바닥에 원으로 그린다
   for (const [pos, color] of [[SLOT.cuso4, "#6f86b8"], [SLOT.methyl, "#6f86b8"], [ANSWER, "#4cc9f0"]]) {
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.04, 0.05, 48), new THREE.MeshBasicMaterial({ color, side: THREE.DoubleSide }));
     ring.position.set(pos.x, pos.y, 0.002); scene.add(ring);
@@ -200,7 +200,7 @@ export function createBench(host) {
   const jar = new THREE.Mesh(cylZ(0.04, 0.04, 0.2, 40), glassMatReal());
   jar.position.set(ANSWER.x, ANSWER.y, 0.1); edge(jar, 30); scene.add(jar);
   const lid = new THREE.Mesh(cylZ(0.042, 0.042, 0.012, 40), new THREE.MeshStandardMaterial({ color: "#2fb6e0", roughness: 0.35, metalness: 0.1 })); lid.castShadow = true;
-  lid.position.set(lid13.x / 1000, lid13.y / 1000, lid13.z / 1000); scene.add(lid);
+  lid.position.set(ANSWER.x, ANSWER.y, 0.2 + 0.006); scene.add(lid);       // 통 꼭대기 한가운데에 얹는다 (잡는 점 좌표는 통 중심에서 약 8 mm 벗어나 있어 그대로 쓰면 삐뚤어져 보인다)
 
   // 작업 반경 안전 테이프 (노란색) 와 비커 트레이
   const tape = new THREE.Mesh(new THREE.RingGeometry(0.205, 0.225, 96), new THREE.MeshBasicMaterial({ color: "#f2b705", side: THREE.DoubleSide }));
@@ -473,7 +473,7 @@ export function createBench(host) {
   const tagBeaker = mk("tag-beaker"), tagShelf = mk("tag-shelf"), tagCu = mk("tag-cu"), tagMo = mk("tag-mo"), tagAnswer = mk("tag-answer");
   const tagAct = mk("tag-act");
   tagAnswer.textContent = "1,3 · 정답 위치"; tagCu.textContent = "0,0 · 통";
-  beaker.visible = false; tagBeaker.style.display = "none"; tagMo.textContent = "0,2 · 통";   // 좌표가 코드에 없는 물건 숨김
+  beaker.visible = false; tagBeaker.style.display = "none"; tagMo.textContent = "0,1 · 통";   // 좌표가 코드에 없는 물건 숨김
   
   const proj = new THREE.Vector3();
   function place(el, world, dx = 0, dy = 0) {

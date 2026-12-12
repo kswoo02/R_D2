@@ -12,6 +12,7 @@ import signal
 import threading
 
 from run_listener import RunListener, RunRecorder
+from run_status import write_status
 from uploader import Uploader, config_from_env
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,6 +48,10 @@ def main():
         threading.Thread(target=upload_worker, args=(up, q, stop), daemon=True).start()
         for p in up.pending():            # 꺼져 있던 동안 못 올린 것
             q.put(p)
+    def publish_status():                 # 웹 서버가 지금 도는 작업을 보여 줄 수 있게 1초마다 파일로 알림
+        while not stop.wait(1.0):
+            write_status(rec.status())
+    threading.Thread(target=publish_status, daemon=True).start()
     last = None
     while not stop.wait(10):
         s = rec.status()

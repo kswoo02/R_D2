@@ -150,6 +150,9 @@ def phase(name):
         _current.phase(name)
 
 
+NO_RECORD = ("key_move",)     # 손으로 움직이는 프로그램: 관절값 녹화와 /labter/run 신호를 내지 않음 (화면 기록 .log 는 그대로 남음)
+
+
 class Log:
     def __init__(self, name):
         """여기서부터 화면에 나오는 글을 기록함. 끝날 때 close 를 부를 것"""
@@ -166,7 +169,7 @@ class Log:
         global _current
         _current = self
         self.rec = None
-        if self.path and os.environ.get("LABTER_RECORD", "1") != "0":
+        if self.path and name not in NO_RECORD and os.environ.get("LABTER_RECORD", "1") != "0":
             self.rec = JointRecorder(self.path[:-4] + ".joints.jsonl",
                                      time.strftime("%Y%m%d_%H%M%S", time.localtime(self.t0)) + f"_{os.getpid()}", name)
             self.rec.start()

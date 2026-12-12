@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 
 from collector import JointCollector
 from run_listener import RunListener, RunRecorder
+from run_status import read_status
 from sequence import AMOUNTS, MODES, REAGENTS, build_steps
 from robot import Aborted, DsrDriver, RobotError
 
@@ -59,6 +60,7 @@ class Labper:
             "reagents": [{"key": k, "name": n} for k, n in REAGENTS],
             "amount_options": list(AMOUNTS),
             "mode_options": [{"key": k, "name": n} for k, n in MODES.items()],
+            "external": read_status(),     # 다른 프로그램(전체 과정 등)이 로봇을 움직이는 중이면 그 작업과 단계, 아니면 None
         }
 
     def joints(self):
@@ -72,10 +74,13 @@ class Labper:
     def stream_joints(self):
         """실제 로봇 모드에서 관절값을 화면에 10Hz 로 흘려 보낸다."""
         import time
+        last_ext = None
         while True:
             time.sleep(0.1)
-            if self.driver and self.listeners:
+            ext = read_status()
+            if self.listeners and ((self.real and self.driver) or ext != last_ext):    # 가상 로봇이면 관절값은 안 흘리고, 다른 작업의 진행 변화만 알린다
                 self.publish()
+            last_ext = ext
 
     def publish(self):
         if not self.loop:
@@ -135,6 +140,9 @@ class Labper:
             self.current, self.done = -1, 0
             self.publish()
         elif t == "start" and self.state == "ready":
+            if read_status():          # 다른 프로그램이 로봇을 움직이는 중이면 시작하지 않는다 (둘이 동시에 명령하면 위험)
+                print("[server] 다른 작업이 로봇을 움직이는 중이라 시작 요청을 무시함", flush=True)
+                return
             threading.Thread(target=self._run, daemon=True).start()
         elif t == "estop":
             self._estop()
@@ -185,8 +193,8 @@ def make_app(labper):
         labper.loop = asyncio.get_running_loop()
         labper.connect_async()
         threading.Thread(target=labper.watch_connection, daemon=True).start()
+        threading.Thread(target=labper.stream_joints, daemon=True).start()
         if labper.real:
-            threading.Thread(target=labper.stream_joints, daemon=True).start()
             if os.environ.get("LABPER_COLLECT", "0") == "1":          # 상시 녹화는 기본 꺼짐 (실행 구간만 녹화하는 쪽이 기본)
                 labper.collector = JointCollector(labper.collect_source, DATA_DIR)
                 labper.collector.start()

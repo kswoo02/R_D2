@@ -71,7 +71,8 @@ function renderControls() {
     b.setAttribute("aria-pressed", String(snap.mode === b.dataset.v));
     b.disabled = !editable;
   }
-  $("start").disabled = snap.state !== "ready";
+  $("start").disabled = snap.state !== "ready" || !!snap.external;      // 다른 작업이 로봇을 움직이는 중에는 시작할 수 없다
+  $("start").title = snap.external ? "다른 작업이 로봇을 움직이는 중입니다. 끝난 뒤에 시작하세요" : "";
   $("reset").disabled = snap.state === "running" || snap.state === "connecting";
   $("reset").lastChild.textContent = snap.state === "disconnected" ? "다시 연결" : "초기화";
   $("estop").disabled = false;
@@ -160,7 +161,21 @@ function followCurrent() {
   void el;
 }
 
+// 다른 프로그램(전체 과정 등)이 도는 중이면 어느 작업의 어느 부분·단계인지 맨 위에 보여 준다
+function renderExternal() {
+  const x = snap.external, box = $("ext");
+  box.hidden = !x;
+  if (!x) return;
+  $("ext-what").textContent = x.part ? `${x.label} · ${x.part}` : x.label;
+  const step = x.step ? `${x.step}${x.total ? "/" + x.total : ""}단계  ` : "";
+  $("ext-step").textContent = x.step || x.text ? `${step}${x.text}` : "시작하는 중";
+  if (x.elapsed == null) { $("ext-time").textContent = ""; return; }
+  const s = Math.floor(x.elapsed);
+  $("ext-time").textContent = `경과 ${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
 function render() {
+  renderExternal();
   renderHero();
   renderControls();
   renderStepper();
