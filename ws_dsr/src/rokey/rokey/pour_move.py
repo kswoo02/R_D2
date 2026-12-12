@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 # ============================================================
+# (2026-12-12 붓기 자세를 pour_move2 에서 시험한 값으로 바꿈: 경유점 POUR_ABOVE, POUR_X, TILT_DEG, J3 한계 132)
 # pour_move: 시작좌표 -> A 자리 병 잡기 -> 빈 병(격자 3,1) 입구에 입구를 맞대고 기울여 붓기
 #            -> A 자리에 다시 놓기 -> B 자리도 같은 동작 -> 시작좌표
 # (slot_move.py 의 안전 구조를 그대로 쓰고 동작만 바꿈)
@@ -68,9 +69,14 @@ BACK = 50.0            # 자리에 들어가기 전/나온 뒤 -X 로 떨어지�
                        # B(1,0) 는 몸통에 더 가까워 팔을 더 접음: B 앞 J3 = 50mm 126.7° / 60mm 128.3° / 100mm 134.6°(실제 NOT REACHABLE)
 TURN_X, TURN_Z = 80.0, 250.0    # 그리퍼 방향을 돌리는 곳: 자리에서 이만큼 뒤, 이만큼 위 (앞 지점보다 30mm 뒤)
                                 # 250/200 이면 B 쪽 J3 144.7° 로 실제 로봇에서 NOT REACHABLE
-TILT_DEG = 120.0       # 최종 기울기: 툴 Z축(그리퍼가 향한 축) 기준 회전. + 이면 병 입구가 -Y 쪽으로 넘어감
-POUR_X = [589.54, -136.80, 320.77, 164.03, -92.56, -90.04]   # 붓기 위치 (펜던트에서 맞춘 세운 자세).
+TILT_DEG = 123.88      # (J6 71.42 -> 195.30 로 돌린 값. 이전 117.94, 89.75, 88.16, 원본 120)
+                       # 최종 기울기: 툴 Z축(그리퍼가 향한 축) 기준 회전. + 이면 병 입구가 -Y 쪽으로 넘어감
+POUR_X = [600.92, -140.21, 273.02, 154.78, -87.85, -89.79]   # (key_move 로 딴 세운 자세, J [-1.56, 9.01, 130.26, 29.44, -55.45, 71.42])
+                       # 이전 [595.56, -138.71, 270.40, 154.79, -87.73, -83.82], [617.49, -118.79, 230.35, 154.83, -87.77, -89.98], 그 전 [615.76, -114.01, 230.28, 154.83, -87.77, -86.85]
+                       # 원본 [589.54, -136.80, 320.77, 164.03, -92.56, -90.04]. 붓기 위치 (펜던트에서 맞춘 세운 자세).
                        # 여기서 C 만 TILT_DEG 더해 그 자리에서 기울임. None 이면 아래 FUNNEL_DZ 등으로 계산
+POUR_ABOVE = [615.73, -114.08, 372.28, 154.82, -87.72, -91.00]   # 붓기 위치 바로 위 경유점: 곧장 내려가면 통에 부딪혀서
+                       # 여기로 먼저 간 뒤 똑바로 내려감. 돌아올 때도 여기를 거침. J [3.12, 0.26, 119.98, 45.03, -42.45, 51.26]
 WEIGH_N, WEIGH_DT, WEIGH_SETTLE = 6, 0.2, 0.5   # 로봇 무게 측정: 읽는 횟수, 간격(s), 멈춘 뒤 기다림(s). 힘 서비스는 느리게 부름
 TILT_HOLD = 2.0        # 기울인 채 유지하는 시간
 POUR_YAW = -60.0       # 붓기 전에 그리퍼를 수평으로 돌리는 각도. 0 이면 J3 130~136° 로 실제 로봇 한계를 넘음
@@ -83,6 +89,7 @@ MOUTH_SHIFT = 6.0      # 그 가장 낮은 점을 빈 병 중심에서 들고 �
 MOUTH_R = 25.0         # 병 입구 반지름 (지름 50mm)
 BOTTLE_DEPTH = 0.0     # 잡은 병의 중심이 TCP 에서 그리퍼가 향한 쪽으로 떨어진 거리 (mm). 병 중심이 TCP 와
                        # 같으면 0. 그리퍼를 돌려서 붓기 때문에 이 값이 틀리면 입구 위치가 그만큼 어긋남
+POUR_DOWN = 40         # 경유점(POUR_ABOVE)에서 붓기 위치로 내려가는 직선 속도 (mm/s)
 POUR_SLOW = 7          # 붓는(기울이기/되돌리기) 속도: 회전 deg/s, 직선 mm/s
 
 OPEN_WIDTH = 110.0     # 잡기 전에 벌리는 폭 (110 = RG2 최대)
@@ -104,7 +111,7 @@ WRIST_MIN = 10.0              # |J5| 가 이보다 작으면 손목 특이점 �
 # 관절 한계 (deg, ±). URDF 는 J3 ±150 이지만 실제 로봇은 더 좁음:
 # J3 131.4° 는 통과, 134.8° 부터 NOT REACHABLE -> 여유를 두고 130° 로 검사
 # 지금 값으로 모든 경로의 J3 최대: B 127.7° (B 자리 앞 -> 자리 구간). 붓기 구간은 90.6° 이하
-JOINT_LIMIT = [360.0, 360.0, 130.0, 360.0, 360.0, 360.0]
+JOINT_LIMIT = [360.0, 360.0, 132.0, 360.0, 360.0, 360.0]   # 붓기 자세 J3 130.05 라서 132 (shake_move 와 같음, 원본 130)
 
 
 LOG_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "logs")   # 빌드 폴더 링크가 아닌 소스 폴더
@@ -294,7 +301,8 @@ def pour_poses():
     return [tcp[0], tcp[1], tcp[2], a, b, c], [tcp[0], tcp[1], tcp[2], a, b, c + TILT_DEG]
 
 
-def run(node, auto, log):
+def run(node, auto, log, bottles="AB"):
+    """bottles: 할 병 ("AB" = A 다음 B, "A" 나 "B" 하나만도 됨. pour_unit 이 하나만 씀)"""
     import DSR_ROBOT2 as dr
     from DR_common2 import posj, posx
 
@@ -398,7 +406,8 @@ def run(node, auto, log):
         q = path(turn, front, turn_j[name], f"{name} 뒤 위쪽 -> 앞")
         q = path(front, P_X, q, f"{name} 앞 -> 자리")
         q = path(P_X, up, q, f"{name} 자리 -> 위 {LIFT:g} mm")
-        q = path(up, POUR_POS, q, f"{name} 위 -> 붓기 위치")
+        q = path(up, POUR_ABOVE, q, f"{name} 위 -> 붓기 위치 위")
+        q = path(POUR_ABOVE, POUR_POS, q, "붓기 위치 위 -> 붓기 위치")
         q = path(POUR_POS, POUR_TILT, q, f"붓기 위치에서 {TILT_DEG:g}° 기울이기")
     print("경로 검사 통과", flush=True)
     log.check_s = time.monotonic() - t_check
@@ -536,16 +545,18 @@ def run(node, auto, log):
 
     def pick_and_pour(name, P_X):
         """자리 P 에서 잡기 -> 붓는 곳에서 기울였다 되돌리기 -> 같은 자리에 다시 놓기"""
-        kinds = ["접근", "접근", "접근", "잡기", "옮기기", "옮기기", "붓기",
-                 "옮기기", "내려놓기", "놓기", "물러나기", "물러나기"]
+        kinds = ["접근", "접근", "접근", "잡기", "옮기기", "옮기기", "옮기기", "붓기",
+                 "옮기기", "옮기기", "내려놓기", "놓기", "물러나기", "물러나기"]
         return [(name, kind, n, a) for kind, (n, a) in zip(kinds, [
             (f"{name} 자리 뒤 위쪽에서 그리퍼 방향 맞추기", lambda: joint(turn_j[name])),
             (f"{name} 자리 앞으로 다가가기 (-X {BACK:g} mm)", lambda: line(at(P_X, -BACK), FAST)),
             (f"{name} 자리로 들어가기 (+X), 빈손 힘 재기", lambda: (line(at(P_X), SLOW), weigh_zero(name))),
             (f"{name} 잡기", grip),
             (f"그 자리에서 {LIFT:g} mm 들기, 무게 재기", lambda: (line(at(P_X, 0, 0, LIFT), CARRY), weigh(name))),
-            ("붓기 위치로 가기 (세운 채)", lambda: line(POUR_POS, CARRY)),
+            ("붓기 위치 위로 가기 (세운 채, 통에 안 닿게)", lambda: line(POUR_ABOVE, CARRY)),
+            (f"똑바로 {POUR_ABOVE[2] - POUR_POS[2]:.0f} mm 내려가 붓기 위치로", lambda: line(POUR_POS, POUR_DOWN)),
             (f"붓기: 그 자리에서 천천히 {TILT_DEG:g}° 까지 기울이기 -> {TILT_HOLD:g} 초 -> 세우기", tilt),
+            ("똑바로 붓기 위치 위로 올라가기", lambda: line(POUR_ABOVE, SLOW)),
             (f"{name} 자리 위 {LIFT:g} mm 로 돌아가기 (그리퍼 방향 되돌리기)", lambda: line(at(P_X, 0, 0, LIFT), CARRY)),
             (f"{name} 자리로 내려놓기", lambda: line(at(P_X), SLOW)),
             (f"{name} 그리퍼 놓기", release),
@@ -556,8 +567,7 @@ def run(node, auto, log):
     steps = (
         [("", "준비", "시작좌표로 이동", lambda: joint(START_J)),
          ("", "준비", f"그리퍼 {OPEN_WIDTH:g} mm 로 벌리기", open_first)]
-        + pick_and_pour("A", A_X)
-        + pick_and_pour("B", B_X)
+        + sum([pick_and_pour(b, {"A": A_X, "B": B_X}[b]) for b in bottles], [])
         + [("", "복귀", "시작좌표로 복귀", lambda: joint(START_J))]
     )
     print(f"\n{'실제 로봇' if real else '가상 로봇 (그리퍼는 안 움직임)'} | "
@@ -593,13 +603,9 @@ def stop_robot(node):
 
 
 def main():
-    # 실행 전 병 무게 (auto 여도 로봇이 움직이기 전에 물음). 여기서 Ctrl+C 면 로봇을 건드리지 않고 끝냄
+    # 무게는 묻지 않음 (2026-12-12 부터 무게 입력은 pour_unit 에서만). pour.db 에는 로봇이 잰 무게와 설정만 남김
     started_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    try:
-        before = pour_db.ask_weights("붓기 전", ("a", "b"))   # 받는 병은 붓기 전에 묻지 않음
-    except (KeyboardInterrupt, EOFError):
-        print("\n취소", flush=True)
-        sys.exit(1)
+    before = {}
 
     # Ctrl+C 때 통신이 먼저 끊기면 정지 명령을 못 보내므로, 신호 처리를 직접 함
     rclpy.init(signal_handler_options=SignalHandlerOptions.NO)
@@ -624,10 +630,6 @@ def main():
         log.end(result)              # 하다 멈춘 단계도 남김
         sig.stop(result)             # 동작이 끝났으니 녹화도 끝 (메모 입력 시간은 빼기)
         note, after = "", {}
-        try:
-            after = pour_db.ask_weights("붓기 후", ("recv",))     # 받는 병만 묻고 끝냄 (메모는 묻지 않음). 멈추거나 오류여도 물음
-        except (KeyboardInterrupt, EOFError):
-            pass
         row = {}
         try:
             row = log.finish(result, error, note)
